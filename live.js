@@ -4110,7 +4110,7 @@
     let x;
     try { x = JSON.parse(attr); } catch (_) { warn("bad client mount"); return null; }
     if (!m) mounts.set(root, m = { id: "cp:" + ++mountSeq });
-    Object.assign(m, { attr, hash: x.c, tag: x.h, st: x.st || {} });
+    Object.assign(m, { attr, hash: x.c, tag: x.h, st: x.st || {}, k: x.k || [] });
     const props = x.p || {};
     if (!store.has(m.id)) store.set(m.id, props);
     else if (!equal(store.get(m.id), props)) {
@@ -4176,27 +4176,211 @@
     if (!slot || slot[0] !== "x") { warn("client component " + m.hash + " has no expression " + i); return undefined; }
     return clientX(m, slot[1]);
   }
-  function clientX(m, x) {
+  function clientX(m, x, env) {
     if (!Array.isArray(x)) {
       if (x === null || typeof x !== "object" || "v" in x) return x;
       const out = {};
-      for (const k in x) out[k] = clientX(m, x[k]);
+      for (const k in x) out[k] = clientX(m, x[k], env);
       return out;
     }
     switch (x[0]) {
+      case "l": return { v: env && x[1] in env ? env[x[1]] : null };
       case "p": return { s: m.id, p: x.slice(1) };
       case "st": {
         const r = m.st[x[1]];
         if (!r) { warn("a client component's mount has no state " + x[1]); return null; }
         return x.length > 2 ? { ...r, p: [...(r.p || []), ...x.slice(2)] } : r;
       }
-      case "call": return ["call", x[1], ...x.slice(2).map((y) => clientX(m, y))];
+      case "call": return ["call", x[1], ...x.slice(2).map((y) => clientX(m, y, env))];
     }
-    return [x[0], ...x.slice(1).map((y) => clientX(m, y))];
+    return [x[0], ...x.slice(1).map((y) => clientX(m, y, env))];
+  }
+  // Frames (client-components.md §5): a slot ["if", [[cond, T]…]] or
+  // ["for", list, key, value, T] the browser renders whole, its markup T
+  // the statics the server's renderer writes around its dynamics — {"s":
+  // […], "d": [["t", x] text | ["a", name, x] an attribute written whole |
+  // ["u", name, x, media] a URL attribute | ["k", m] the mount's m-th
+  // server value | ["f", slot] a frame | null]} — so the browser writes
+  // the bytes the server does. The server marks a frame's place with
+  // <!--vk-c:slot--> … <!--/vk-c-->; a branch's arms carry data-vk-br, so
+  // one replaces another whole; a for's items data-vk-key, so each keeps
+  // its element as the list moves. A change of an input the frames read
+  // renders the component's outermost frames again, and each whose markup
+  // changed is morphed into place.
+  const escHTML = (s) => s.replace(/[&'<>"]/g, (c) => c === "&" ? "&amp;" : c === "'" ? "&#39;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&#34;");
+  const goText = (v) => v == null ? "" : typeof v === "boolean" ? String(v) : typeof v === "number" ? String(v) : typeof v === "string" ? v : JSON.stringify(v);
+  function goURL(v, media) {
+    if (media) { const d = v.replace(/^[\x00-\x20]+/, "").toLowerCase(); if (["data:image/", "data:audio/", "data:video/", "data:text/vtt"].some((p) => d.startsWith(p))) return v; }
+    const i = v.indexOf(":");
+    if (i >= 0 && !v.slice(0, i).includes("/") && !/^(https?|mailto|tel|ftps?)$/i.test(v.slice(0, i))) return "about:invalid#TemplFailedSanitizationURL";
+    return v;
+  }
+  function goAttr(name, v) {
+    if (v == null || v === false) return "";
+    if (v === true) return " " + name;
+    if (typeof v === "object") v = name === "class" ? Object.keys(v).sort().filter((k) => v[k]).join(" ") : JSON.stringify(v);
+    return " " + name + '="' + escHTML(goText(v)) + '"';
+  }
+  const cev = (m, x, env) => ev(clientX(m, x, env));
+  function frameHTML(m, prog, slot, env) {
+    const f = prog.s[slot];
+    let out = "";
+    if (!f) { warn("client component " + m.hash + " has no frame " + slot); return out; }
+    if (f[0] === "if") {
+      for (const [cond, t] of f[1]) if (cond === null || cev(m, cond, env)) return t ? tmplHTML(m, prog, t, env) : "";
+      return "";
+    }
+    if (f[0] !== "for") { warn("client component " + m.hash + ": slot " + slot + " is no frame"); return out; }
+    const list = cev(m, f[1], env);
+    if (!Array.isArray(list)) return out;
+    list.forEach((v, i) => {
+      const e = { ...env };
+      if (f[2]) e[f[2]] = i;
+      if (f[3]) e[f[3]] = v;
+      if (f[4]) out += tmplHTML(m, prog, f[4], e);
+    });
+    return out;
+  }
+  function tmplHTML(m, prog, t, env) {
+    let out = t.s[0];
+    t.d.forEach((d, i) => {
+      if (d) switch (d[0]) {
+        case "t": out += escHTML(goText(cev(m, d[1], env))); break;
+        case "a": out += goAttr(d[1], cev(m, d[2], env)); break;
+        case "u": { const v = cev(m, d[2], env); out += v == null ? "" : goAttr(d[1], typeof v === "string" ? goURL(v, d[3]) : v); break; }
+        case "k": out += m.k[d[1]] || ""; break;
+        case "f": out += "<!--vk-c:" + d[1] + "-->" + frameHTML(m, prog, d[1], env) + "<!--/vk-c-->"; break;
+      }
+      out += t.s[i + 1];
+    });
+    return out;
+  }
+  // topFrames are the outermost frames of root's markup: each one's
+  // marks and slot.
+  function topFrames(root) {
+    const out = [];
+    const walk = (el) => {
+      for (let n = el.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 8 && n.data.startsWith("vk-c:")) {
+          let d = 0, e = n.nextSibling;
+          for (; e; e = e.nextSibling) if (e.nodeType === 8) { if (e.data.startsWith("vk-c:")) d++; else if (e.data === "/vk-c" && !d--) break; }
+          if (!e) { warn("a client frame without its end"); return; }
+          out.push({ start: n, end: e, slot: +n.data.slice(5) });
+          n = e;
+        } else if (n.nodeType === 1 && !n.hasAttribute("data-vk-c")) walk(n);
+      }
+    };
+    walk(root);
+    return out;
+  }
+  const frameShown = new WeakMap(); // a frame's start mark → the markup last put there
+  // framesBinding is the binding that renders el's frames again when an
+  // input they read changes; null when its program has none (or loads).
+  function framesBinding(el, old) {
+    const m = mountOf(el);
+    if (!m) return null;
+    const p = program(m.hash, m.tag);
+    if (!p.ok) { p.waiting.add(el); return null; }
+    const refs = [];
+    const scan = (x) => {
+      if (!Array.isArray(x)) { if (x && typeof x === "object") for (const k in x) scan(x[k]); return; }
+      if (x[0] === "p") refs.push({ s: m.id });
+      else if (x[0] === "st" && m.st[x[1]]) refs.push(m.st[x[1]]);
+      else (typeof x[0] === "string" ? x.slice(1) : x).forEach(scan);
+    };
+    const frames = p.prog.s.filter((f) => f[0] === "if" || f[0] === "for");
+    if (!frames.length) return null;
+    frames.forEach(scan);
+    const b = old.find((o) => o.kind === "frames") || { el, kind: "frames" };
+    return Object.assign(b, { m, prog: p.prog, x: ["frames", ...refs] });
+  }
+  // renderFrames puts each of b's component's outermost frames in place as
+  // the program renders it now.
+  function renderFrames(b) {
+    const root = b.el, changed = [];
+    for (const fr of topFrames(root)) {
+      const html = frameHTML(b.m, b.prog, fr.slot, {});
+      // a frame met first shows the server's render of the inputs it
+      // came with (TestClientCoherence, the dev verifier): kept as is
+      const shown = frameShown.get(fr.start);
+      if (shown === undefined || shown === html) { frameShown.set(fr.start, html); continue; }
+      const parent = fr.start.parentNode;
+      quiet(() => morphRange(fr.start, fr.end, html));
+      frameShown.set(fr.start, html);
+      changed.push(parent);
+    }
+    if (!changed.length) return;
+    // what the new markup holds is attached after it is in place, in the
+    // page's order: its bindings, then the effects a patch's elements get
+    // (vk:patched — viewport watches, transitions, forms)
+    for (const el of changed) if (el.isConnected && el !== root) bindIn(el, el.innerHTML);
+    emit("vk:patched", { ids: [], client: root });
+    if (window.__vkVerify) verifyClient(b);
+  }
+  // morphRange morphs the nodes between start and end into html, parsed
+  // where they are: the parent's other children stay as they are.
+  function morphRange(start, end, html) {
+    const parent = start.parentNode, tmp = parent.cloneNode(false), next = parent.cloneNode(false);
+    tmp.innerHTML = html;
+    for (let n = parent.firstChild; n; n = n.nextSibling) {
+      next.appendChild(n.cloneNode(true));
+      if (n !== start) continue;
+      while (tmp.firstChild) next.appendChild(tmp.firstChild);
+      n = end;
+      next.appendChild(end.cloneNode(true));
+    }
+    children(parent, next);
+  }
+  // verifyClient (window.__vkVerify, the dev and test mode) asks the
+  // server to render b's component with its inputs as they stand (a POST
+  // of them to the program's URL, which a development app answers) and
+  // compares: a difference is a bug of the compiler, the two lowerings
+  // of one template drifting apart.
+  function verifyClient(b) {
+    const m = b.m, sts = {};
+    for (const k in m.st) sts[k] = sread(m.st[k]);
+    const body = JSON.stringify({ p: store.get(m.id) || {}, st: sts });
+    fetch(assetBase + "p/" + m.hash + ".json", { method: "POST", headers: { "content-type": "application/json" }, body })
+      .then((r) => r.status === 404 ? null : r.ok ? r.text() : Promise.reject(new Error("HTTP " + r.status)))
+      .then((html) => {
+        if (html == null || !b.el.isConnected) return;
+        const t = document.createElement("template");
+        t.innerHTML = html;
+        const want = t.content.firstElementChild, got = b.el;
+        const a = clientCanon(got), w = want ? clientCanon(want) : "";
+        if (a === w) return;
+        let i = 0;
+        while (i < a.length && a[i] === w[i]) i++;
+        const msg = "client component " + m.hash + ": the browser's render differs from the server's (a compiler bug): …" + a.slice(Math.max(0, i - 40), i + 80) + " ≠ …" + w.slice(Math.max(0, i - 40), i + 80);
+        console.error("vuka: " + msg);
+        (window.__vkDiverged ||= []).push(msg);
+        if (typeof window.__vkVerifyFail === "function") window.__vkVerifyFail(msg);
+      })
+      .catch((err) => warn("verify client component " + m.hash + ": " + err.message));
+  }
+  // clientCanon is el's markup as the verifier compares it: its mount, and
+  // the states' ids and initial values a render numbers its own way, left
+  // out.
+  function clientCanon(el) {
+    const c = el.cloneNode(true);
+    c.removeAttribute("data-vk-c");
+    const fix = (n) => {
+      if (n.nodeType !== 1) return;
+      for (const a of [...n.attributes]) if (/^data-vk-/.test(a.name)) n.setAttribute(a.name, a.value.replace(/"s":"[^"]*"/g, '"s":"K"').replace(/"i":("(?:[^"\\]|\\.)*"|[^,}\]]*)/g, '"i":I'));
+      n.childNodes.forEach(fix);
+    };
+    fix(c);
+    return c.outerHTML;
   }
   // client is a client component's for scripts and tests: props sets the
   // props of the component el roots, as a live parent's patch would.
   const client = {
+    // frames is the markup the program renders for the outermost frames of
+    // the component el roots, by slot, for the tests.
+    frames: (el) => {
+      const b = (bound.get(el) || []).find((o) => o.kind === "frames");
+      return b ? topFrames(el).map((fr) => ({ slot: fr.slot, html: frameHTML(b.m, b.prog, fr.slot, {}) })) : null;
+    },
     props: (el, props) => {
       const m = el && el.hasAttribute && el.hasAttribute("data-vk-c") ? mountOf(el) : null;
       if (!m) return warn("vuka.client.props: not a client component's root");
@@ -4228,8 +4412,8 @@
       walk(root);
       for (const el of els) if (el.tagName === "INPUT" && el.hasAttribute("data-vk-mixed")) el.indeterminate = true;
     } else for (const el of root.querySelectorAll("input[data-vk-mixed]")) el.indeterminate = true;
-    if (!subs.size && !/ data-vk-(b|show|v)/.test(html)) return;
-    for (const el of els || [root, ...root.querySelectorAll("*")]) if (bound.has(el) || Array.from(el.attributes).some((a) => /^data-vk-(b|show|v)(-|$)/.test(a.name))) bind(el);
+    if (!subs.size && !/ data-vk-(b|show|v|c=)/.test(html)) return;
+    for (const el of els || [root, ...root.querySelectorAll("*")]) if (bound.has(el) || Array.from(el.attributes).some((a) => /^data-vk-(b|show|v|c)(-|$)/.test(a.name))) bind(el);
   }
   function bind(el) {
     const old = bound.get(el) || [], list = [];
@@ -4244,6 +4428,7 @@
       b.x = x;
       list.push(b);
     }
+    if (el.hasAttribute("data-vk-c")) { const fb = framesBinding(el, old); if (fb) list.push(fb); }
     old.forEach(unsub);
     list.forEach((b) => { b.deps = deps(b.x); b.deps.forEach((d) => { if (!subs.has(d[0])) subs.set(d[0], new Set()); subs.get(d[0]).add(b); }); });
     list.length ? bound.set(el, list) : bound.delete(el);
@@ -4253,6 +4438,7 @@
   // it back whatever the element shows, and a <vk-show> without a transition.
   function put(b, again) { return quiet(() => putIn(b, again)); }
   function putIn(b, again) {
+    if (b.kind === "frames") return renderFrames(b);
     const v = ev(b.x), el = b.el;
     if (!again && equal(v, b.last)) return;
     b.last = v;

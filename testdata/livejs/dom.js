@@ -85,6 +85,7 @@ class Node {
     return n;
   }
   appendChild(n) { return this.insertBefore(n, null); }
+  replaceChild(n, old) { this.insertBefore(n, old); if (old.parentNode === this) this.removeChild(old); return old; }
   append(...ns) { ns.forEach((n) => this.appendChild(typeof n === "string" ? new Text(this.ownerDocument, n) : n)); }
   removeChild(n) {
     const i = this.childNodes.indexOf(n);
@@ -493,7 +494,7 @@ function page(file, body, options = {}) {
     constructor() { const s = this.signal = { aborted: false, fns: [] }; this.abort = () => { if (!s.aborted) { s.aborted = true; s.fns.forEach((f) => f()); } }; }
   }
   const fetch = (url, init = {}) => new Promise((resolve, reject) => {
-    const f = { url: new URL(url, at.href).href, headers: init.headers || {}, body: init.body, cache: init.cache, aborted: false, resolve, reject };
+    const f = { url: new URL(url, at.href).href, method: init.method || "GET", headers: init.headers || {}, body: init.body, cache: init.cache, aborted: false, resolve, reject };
     fetches.push(f);
     if (init.signal) init.signal.fns.push(() => { f.aborted = true; reject(Object.assign(new Error("aborted"), { name: "AbortError" })); });
   });
