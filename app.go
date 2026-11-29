@@ -520,6 +520,7 @@ func (a *App) build() (http.Handler, error) {
 	a.router.Handle(http.MethodGet, liveSocket, http.HandlerFunc(a.serveLive))
 	a.router.Handle(http.MethodPost, liveSocket, http.HandlerFunc(a.serveLiveSend)) // a stream's messages (livesse.go)
 	a.router.Handle(http.MethodPost, uploadPath, http.HandlerFunc(a.serveUpload))
+	a.routeClient()
 	a.routeCSS()
 	if a.assets == nil {
 		a.assets = distAssets(a.frontends)

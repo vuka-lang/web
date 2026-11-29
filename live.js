@@ -4022,8 +4022,54 @@
       case "*": return ev(a) * ev(b);
       case "len": return size(ev(a));
       case "class": { const out = {}; for (const k in a) out[k] = !!ev(a[k]); return out; }
+      // a client component's (clientX): Go's integer division and
+      // conversion, a field or an index with the zero Go reads where JSON
+      // has nothing, fmt's text of a number, strconv's fixed precision, a
+      // helper's twin
+      case "/": return ev(a) / ev(b);
+      case "idiv": return Math.trunc(ev(a) / ev(b));
+      case "%": return ev(a) % ev(b);
+      case "int": return Math.trunc(ev(a));
+      case ".": case "idx": { const o = ev(a), k = ev(b); return own(o, k) ? o[k] : ev(x[3]); }
+      case "itoa": return String(Math.trunc(ev(a)));
+      case "ftoa": return goFloat(ev(a));
+      case "fixed": return goFixed(ev(a), b);
+      case "call": { const f = helpers.get(a); if (f) return f(...x.slice(2).map(ev)); warn("no helper " + a + ": its twin didn't load"); return undefined; }
     }
     warn("unknown state expression " + op);
+  }
+  const own = (o, k) => o !== null && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
+  // goFloat is a float64 as fmt's %v prints it: its shortest digits, in
+  // %e form when its exponent is below -4 or at least 6.
+  function goFloat(v) {
+    if (typeof v !== "number") return "";
+    if (!isFinite(v)) return v > 0 ? "+Inf" : v < 0 ? "-Inf" : "NaN";
+    if (v === 0) return Object.is(v, -0) ? "-0" : "0";
+    const [m, e] = Math.abs(v).toExponential().split("e"), digs = m.replace(".", ""), exp = +e, sign = v < 0 ? "-" : "";
+    if (exp < -4 || exp >= 6) return sign + digs[0] + (digs.length > 1 ? "." + digs.slice(1) : "") + "e" + (exp < 0 ? "-" : "+") + String(Math.abs(exp)).padStart(2, "0");
+    if (exp < 0) return sign + "0." + "0".repeat(-exp - 1) + digs;
+    return sign + (digs.length > exp + 1 ? digs.slice(0, exp + 1) + "." + digs.slice(exp + 1) : digs + "0".repeat(exp + 1 - digs.length));
+  }
+  // goFixed is strconv.FormatFloat(v, 'f', prec, 64): v's exact value
+  // rounded half to even at prec decimals.
+  function goFixed(v, prec) {
+    if (typeof v !== "number") return "";
+    if (!isFinite(v)) return v > 0 ? "+Inf" : v < 0 ? "-Inf" : "NaN";
+    const dv = new DataView(new ArrayBuffer(8));
+    dv.setFloat64(0, v);
+    const hi = dv.getUint32(0), lo = dv.getUint32(4), bexp = (hi >>> 20) & 0x7ff;
+    let mant = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo), e = bexp - 1075;
+    if (bexp) mant |= 1n << 52n; else e = -1074;
+    let num = mant * 10n ** BigInt(prec), q;
+    if (e >= 0) q = num << BigInt(e);
+    else {
+      const den = 1n << BigInt(-e), r = num % den;
+      q = num / den;
+      if (2n * r > den || 2n * r === den && q % 2n === 1n) q += 1n;
+    }
+    let digs = q.toString().padStart(prec + 1, "0");
+    if (prec > 0) digs = digs.slice(0, -prec) + "." + digs.slice(-prec);
+    return (hi >>> 31 ? "-" : "") + digs;
   }
   // size is Go's len: a string's UTF-8 bytes, a list's items, a map's keys.
   function size(v) {
@@ -4040,6 +4086,124 @@
     return out;
   }
   const unsub = (b) => b.deps.forEach((d) => { const s = subs.get(d[0]); if (s) s.delete(b); });
+  // Client components (@ui.Client): the component's root holds its mount,
+  // data-vk-c — its program's hash (c), its helpers' tag (h) when it calls
+  // any, its props (p) and its states' references (st) — and each spot of
+  // its markup a binding naming a slot of the program, {"c": i}. The
+  // program is data, loaded once by its hash: a list of slots, each tagged
+  // with its kind — "x", an expression over the props (["p", key]), the
+  // states (["st", name, field…]) and helpers (["call", name, args…]); a
+  // frame kind is for structure. A spot binds the slot's expression with
+  // the mount's inputs in place, its props one state of the mount's own
+  // ("cp:" and a number), so a change of them — a patch's new mount,
+  // vuka.client.props — reaches what reads them as a write of a state
+  // does. Until the program and its helpers' twins load, a spot shows what
+  // the server rendered.
+  const programs = new Map(), mounts = new WeakMap(), helpers = new Map(), helperTags = new Map();
+  const assetBase = src.origin + src.pathname.replace(/[^/]*$/, "");
+  let mountSeq = 0;
+  function mountOf(el) {
+    const root = el.closest("[data-vk-c]"), attr = root && root.getAttribute("data-vk-c");
+    if (!root) return null;
+    let m = mounts.get(root);
+    if (m && m.attr === attr) return m;
+    let x;
+    try { x = JSON.parse(attr); } catch (_) { warn("bad client mount"); return null; }
+    if (!m) mounts.set(root, m = { id: "cp:" + ++mountSeq });
+    Object.assign(m, { attr, hash: x.c, tag: x.h, st: x.st || {} });
+    const props = x.p || {};
+    if (!store.has(m.id)) store.set(m.id, props);
+    else if (!equal(store.get(m.id), props)) {
+      const was = serverWrite;
+      serverWrite = true;
+      try { swrite({ s: m.id }, props); } finally { serverWrite = was; }
+    }
+    return m;
+  }
+  // program is the program hash names, loading; once it is ready the spots
+  // waiting for it bind.
+  function program(hash, tag) {
+    let p = programs.get(hash);
+    if (p) return p;
+    programs.set(hash, p = { prog: null, waiting: new Set() });
+    fetch(assetBase + "p/" + hash + ".json").then((r) => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
+      .then((prog) => { p.prog = prog; return (prog.h || []).some((n) => !helpers.has(n)) ? twins(tag) : null; })
+      .then(() => {
+        p.ok = true;
+        const els = [...p.waiting];
+        p.waiting.clear();
+        els.forEach((el) => { if (el.isConnected) bind(el); });
+        if (dirty.size) flushStates();
+      })
+      .catch((err) => warn("client component " + hash + ": " + err.message));
+    return p;
+  }
+  // twins loads the helpers' twins, /_vuka/h/<tag>.js: each calls
+  // vuka.helper.
+  function twins(tag) {
+    if (!tag) return Promise.reject(new Error("its mount names no helpers"));
+    let w = helperTags.get(tag);
+    if (!w) helperTags.set(tag, w = new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      if (script.nonce) s.nonce = script.nonce;
+      s.src = assetBase + "h/" + tag + ".js";
+      s.onload = ok;
+      s.onerror = () => fail(new Error("its helpers didn't load"));
+      document.head.appendChild(s);
+    }));
+    return w;
+  }
+  // spotsIn is binding x with each of its client spots ({"c": i}, a
+  // ui.Classes' too) as its slot's expression; undefined while their
+  // program loads.
+  function spotsIn(el, x) {
+    if (x === null || typeof x !== "object") return x;
+    const ks = Array.isArray(x) ? null : Object.keys(x);
+    if (ks && ks.length === 1 && ks[0] === "c" && typeof x.c === "number") return spotX(el, x.c);
+    if (ks && "s" in x || ks && "v" in x) return x;
+    const out = Array.isArray(x) ? [] : {};
+    for (const k in x) if ((out[k] = spotsIn(el, x[k])) === undefined) return undefined;
+    return out;
+  }
+  // spotX is slot i of el's client component as a binding's expression;
+  // undefined while its program loads.
+  function spotX(el, i) {
+    const m = mountOf(el);
+    if (!m) { warn("a client spot outside its component"); return undefined; }
+    const p = program(m.hash, m.tag);
+    if (!p.ok) { p.waiting.add(el); return undefined; }
+    const slot = p.prog.s[i];
+    if (!slot || slot[0] !== "x") { warn("client component " + m.hash + " has no expression " + i); return undefined; }
+    return clientX(m, slot[1]);
+  }
+  function clientX(m, x) {
+    if (!Array.isArray(x)) {
+      if (x === null || typeof x !== "object" || "v" in x) return x;
+      const out = {};
+      for (const k in x) out[k] = clientX(m, x[k]);
+      return out;
+    }
+    switch (x[0]) {
+      case "p": return { s: m.id, p: x.slice(1) };
+      case "st": {
+        const r = m.st[x[1]];
+        if (!r) { warn("a client component's mount has no state " + x[1]); return null; }
+        return x.length > 2 ? { ...r, p: [...(r.p || []), ...x.slice(2)] } : r;
+      }
+      case "call": return ["call", x[1], ...x.slice(2).map((y) => clientX(m, y))];
+    }
+    return [x[0], ...x.slice(1).map((y) => clientX(m, y))];
+  }
+  // client is a client component's for scripts and tests: props sets the
+  // props of the component el roots, as a live parent's patch would.
+  const client = {
+    props: (el, props) => {
+      const m = el && el.hasAttribute && el.hasAttribute("data-vk-c") ? mountOf(el) : null;
+      if (!m) return warn("vuka.client.props: not a client component's root");
+      swrite({ s: m.id }, props);
+      flushStates();
+    },
+  };
   // bindIn binds every element in root, whose HTML is html, that has
   // bindings, and unbinds those that lost theirs.
   // scoped, a frame-scoped morph's containers and the rows it morphed
@@ -4074,6 +4238,7 @@
       if (!m) continue;
       let x;
       try { x = JSON.parse(a.value); } catch (_) { warn("bad binding " + a.name); continue; }
+      if (a.value.includes('"c":') && (x = spotsIn(el, x)) === undefined) continue;
       const kind = m[1] === "show" ? "show" : m[1] === "v" ? "vis" : m[2] ? "attr" : "text", name = m[2];
       const b = old.find((o) => o.kind === kind && o.name === name) || { el, kind, name };
       b.x = x;
@@ -5471,7 +5636,7 @@
   }
   document.addEventListener("vk:patched", watchSeen);
 
-  window.vuka = { connect, tree, register, push, emit: emitIsland, states, navigate, run: (el, ops, e) => run(el, ops, e || null), state: () => document.documentElement.getAttribute("data-vk-state") };
+  window.vuka = { connect, tree, register, push, emit: emitIsland, states, client, helper: (name, fn) => { helpers.set(name, fn); }, navigate, run: (el, ops, e) => run(el, ops, e || null), state: () => document.documentElement.getAttribute("data-vk-state") };
   if (watch) {
     // what follows this script in the body, scripts put there before it
     // ran: the text nodes too, a teleport's anchors its owner removes by
