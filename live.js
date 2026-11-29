@@ -275,6 +275,7 @@
         waiting.splice(0).forEach((f) => f());
         break;
       case "patch": {
+        const checks = m.ref && !m.error ? predicted(preds.get(m.ref)) : null;
         if (m.ref) unlayer(preds.get(m.ref));
         let ups = m.updates || [];
         if (m.trees) {
@@ -308,6 +309,7 @@
           else submitted(b.form);
         }
         if (m.error) { unpredict(m.ref); fail(m.error, m.ref); }
+        else checkFx(checks);
         if (n) arrived(n, m);
         else markActive();
         emit("vk:patched", { ids: ups.map((u) => u.id) });
@@ -3161,8 +3163,12 @@
         if (!e || !(a.keys || []).some((k) => keyMatches(e, k))) return;
       } else if (name === "optimistic") {
         if (rec) {
-          rec.opt = true;
-          if (a.fx) (rec.fx ||= []).push({ at: a.to ? targets(el, a.to)[0] : el, fx: a.fx });
+          if (a.states !== false) rec.opt = true; // uigen.Effects' leaves the chain's state writes as they are
+          if (a.fx) {
+            const fx = fireVal(el, a.fx);
+            if (fx === unread) rec.unread = true;
+            else (rec.fx ||= []).push({ at: a.to ? targets(el, a.to)[0] : el, fx, src: a.src });
+          }
         }
       } else if (name === "once") {
         if (!e || ran(el, e.type)) return;
@@ -3256,6 +3262,7 @@
   // arg resolves a read — {"$read": a condition} — to what the browser
   // holds now: a value, checked state or attribute, else whether it holds.
   function arg(el, v) {
+    if (isFire(v)) { const sc = scopeOf(el); return sc ? cev(sc.m, v.$x, sc.env) : null; }
     if (!v || typeof v !== "object" || Object.keys(v).length !== 1 || !v.$read) return v;
     const c = v.$read;
     if ("error" in c) return loadError == null ? "" : loadError;
@@ -4166,7 +4173,7 @@
     let x;
     try { x = JSON.parse(attr); } catch (_) { warn("bad client mount"); return null; }
     if (!m) mounts.set(root, m = { id: "cp:" + ++mountSeq });
-    Object.assign(m, { attr, hash: x.c, tag: x.h, st: x.st || {}, k: x.k || [] });
+    Object.assign(m, { root, attr, hash: x.c, tag: x.h, st: x.st || {}, k: x.k || [] });
     m.confirmed = x.p || {};
     m.layer ||= [];
     if (!store.has(m.id)) store.set(m.id, layered(m));
@@ -4232,7 +4239,7 @@
       if (Array.isArray(cur)) {
         let j = -1;
         if (typeof step === "number") { if (Number.isInteger(step) && step >= 0 && step < cur.length) j = step; }
-        else if (obj(step)) { const want = keyOf(step.v); j = cur.findIndex((it) => obj(it) && keyOf(it[step.k]) === want); }
+        else if (obj(step)) { const want = keyOf(step.v), k = keyPath(step.k); j = k ? cur.findIndex((it) => obj(it) && keyOf(dig(it, k)) === want) : -1; }
         if (j < 0) return null;
         const out = cur.slice();
         if (last) {
@@ -4255,10 +4262,10 @@
   // each with the mount it changes.
   function takeFx() {
     const fx = rec && rec.fx ? rec.fx.splice(0) : [];
-    return fx.flatMap(({ at, fx }) => {
+    return fx.flatMap(({ at, fx, src }) => {
       const m = at && at.closest ? mountOf(at) : null;
       if (!m) { warn("ui.JS.Optimistic: no client component around the element its effects change"); return []; }
-      return [{ m, fx }];
+      return [{ m, fx, src }];
     });
   }
   // layer puts a push's effects on their mounts' queues.
@@ -4288,6 +4295,116 @@
   // settling it renders what is left.
   function unlayer(p) {
     if (p && p.fx) p.fx.forEach(({ m }) => { m.layer = m.layer.filter((l) => l.p !== p); });
+  }
+  // In development (and under the dev verifier) an acked push's effects
+  // are checked against the server's answer: predicted is what they make
+  // of the confirmed props before its patch, and once the patch is in,
+  // checkFx compares that with the server's props on each path an effect
+  // wrote, warning once with the attribute's place (the effect's src) when
+  // they differ — the handler doesn't do what the effect claims.
+  function predicted(p) {
+    if (!p || !p.fx || !(dev || window.__vkVerify)) return null;
+    return p.fx.map(({ m, fx, src }) => ({ m, fx, src, want: fx.reduce(applyFx, m.confirmed) }));
+  }
+  function checkFx(checks) {
+    for (const { m, fx, src, want } of checks || []) {
+      if (!m.root || !m.root.isConnected) continue;
+      mountOf(m.root);
+      const got = m.confirmed;
+      for (const f of fx) {
+        const path = Array.isArray(f) && f[1];
+        if (!Array.isArray(path)) continue;
+        const w = valueAt(want, path), g = valueAt(got, path);
+        if (equal(w.v, g.v) && w.has === g.has) continue;
+        const what = (r) => !r.has ? (f[0] === "remove" ? "it removed" : "nothing there") : JSON.stringify(r.v);
+        warn((src ? "the effect at " + src : "an optimistic effect") + " predicted " + pathText(path) + (f[0] === "remove" ? " removed" : " = " + what(w)) + "; the server rendered " + (g.has ? JSON.stringify(g.v) : "nothing there"));
+      }
+    }
+  }
+  // valueAt is the value at path in v, as applyFx finds it: has, whether
+  // the path reaches one.
+  function valueAt(v, path) {
+    let cur = v;
+    for (const step of path) {
+      if (Array.isArray(cur)) {
+        let j = -1;
+        if (typeof step === "number") j = Number.isInteger(step) && step >= 0 && step < cur.length ? step : -1;
+        else if (step && typeof step === "object") { const want = JSON.stringify(step.v === undefined ? null : step.v), k = keyPath(step.k); j = k ? cur.findIndex((it) => it && typeof it === "object" && JSON.stringify(dig(it, k) === undefined ? null : dig(it, k)) === want) : -1; }
+        if (j < 0) return { has: false };
+        cur = cur[j];
+      } else if (cur !== null && typeof cur === "object" && typeof step === "string" && own(cur, step)) cur = cur[step];
+      else return { has: false };
+    }
+    return { has: true, v: cur };
+  }
+  const pathText = (path) => path.map((s, i) => typeof s === "string" ? (i ? "." : "") + s : typeof s === "number" ? "[" + s + "]" : "[" + [].concat(s.k).join(".") + "=" + JSON.stringify(s.v) + "]").join("");
+  // keyPath is an item step's key as a path: a field's JSON name or a
+  // list of them; dig the value at it.
+  const keyPath = (k) => typeof k === "string" ? [k] : Array.isArray(k) && k.length && k.every((x) => typeof x === "string") ? k : null;
+  const dig = (o, k) => k.reduce((v, f) => v !== null && typeof v === "object" && own(v, f) ? v[f] : undefined, o);
+  // Fire-time operands (uigen.Fire): a handler inside a client
+  // component's frame is rendered once, into the mount, so what it reads
+  // of a keyed range's item is {"$x": expression}, read when the event
+  // fires in the scope of the item the element is in: each for frame
+  // around it, outermost first, its row found by data-vk-key in the list
+  // as the pending layer shows it (what the visitor clicked on). scopeOf
+  // is that scope, or null when the program hasn't loaded or a row's item
+  // is gone; fireVal is v with its operands read — {"$read": …} too, in an
+  // effect's value — or unread.
+  const unread = {};
+  const isFire = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 && "$x" in v;
+  function scopeOf(el) {
+    const root = el && el.closest && el.closest("[data-vk-c]"), m = root && mountOf(root);
+    if (!m) return null;
+    const p = program(m.hash, m.tag);
+    if (!p.ok) return null;
+    const rows = [];
+    for (let n = el; n && n !== root; n = n.parentElement) {
+      const slot = frameAt(n);
+      if (slot !== null) rows.unshift({ n, f: p.prog.s[slot] });
+    }
+    let env = {};
+    for (const { n, f } of rows) {
+      if (!f || f[0] !== "for") continue;
+      const key = n.getAttribute("data-vk-key"), kd = f[4] && (f[4].d || []).find((d) => d && d[0] === "a" && d[1] === "data-vk-key");
+      const list = cev(m, f[1], env);
+      if (key === null || !kd || !Array.isArray(list)) return null;
+      const at = (i) => { const e = { ...env }; if (f[2]) e[f[2]] = i; if (f[3]) e[f[3]] = list[i]; return e; };
+      const i = list.findIndex((_, i) => goText(cev(m, kd[2], at(i))) === key);
+      if (i < 0) return null;
+      env = at(i);
+    }
+    return { m, env };
+  }
+  // frameAt is the slot of the frame whose marks n sits between, as one of
+  // its top nodes; null for none.
+  function frameAt(n) {
+    let d = 0;
+    for (let s = n.previousSibling; s; s = s.previousSibling) {
+      if (s.nodeType !== 8) continue;
+      if (s.data === "/vk-c") d++;
+      else if (s.data.startsWith("vk-c:")) { if (!d) return +s.data.slice(5); d--; }
+    }
+    return null;
+  }
+  function fireVal(el, v, top) {
+    let sc;
+    const walk = (x, deep) => {
+      if (x === null || typeof x !== "object") return x;
+      if (isFire(x)) {
+        if (sc === undefined) sc = scopeOf(el);
+        return sc ? cev(sc.m, x.$x, sc.env) : unread;
+      }
+      if (!deep) return x;
+      if (!Array.isArray(x) && Object.keys(x).length === 1 && x.$read) return arg(el, x);
+      const out = Array.isArray(x) ? [] : {};
+      for (const k in x) if ((out[k] = walk(x[k], deep)) === unread) return unread;
+      return out;
+    };
+    if (!top) return walk(v, true);
+    const out = [];
+    for (const x of v) if (out[out.push(walk(x, false)) - 1] === unread) return unread;
+    return out;
   }
   // program is the program hash names, loading; once it is ready the spots
   // waiting for it bind.
@@ -5050,15 +5167,20 @@
     push: (el, a, e) => {
       if (a.before) return beforePush(el, a, e);
       if (a.vkGo) a.vkGo();
-      const recs = rec ? rec.splice(0) : [], fx = takeFx();
-      if (a.m) return pushHTTP(el, a, e, recs, rec && rec.busy ? rec.busy.splice(0) : [], fx);
+      const recs = rec ? rec.splice(0) : [], fx = takeFx(), args = a.args && fireVal(el, a.args, true);
+      if (args === unread || rec && rec.unread) { // a fire-time operand with nothing to read: not sent
+        if (rec) rec.unread = false;
+        warn("a handler read a keyed range's item it can't find (its program not loaded, or the row gone): the push isn't sent");
+        return settle(track(el, a, recs, 0, rec && rec.busy && rec.busy.splice(0)), true, null, "its item is gone");
+      }
+      if (a.m) return pushHTTP(el, a, e, recs, rec && rec.busy ? rec.busy.splice(0) : [], fx, args);
       if (!a.h) return; // rendered without a session, and no method to call over HTTP
       if (!live) return warn("a push command needs a live page");
       if (!joined && !fx.length) return settle(track(el, a, recs, 0, rec && rec.busy && rec.busy.splice(0)), true, null, "not connected"); // not sent: it fails at once
       const type = a.event || (e ? e.type : "push");
       const msg = { type: "event", target: a.h, event: type };
       if (e && typeof e.key === "string") msg.key = e.key;
-      if (a.args) msg.args = a.args.map((v) => arg(el, v));
+      if (a.args) msg.args = args.map((v) => arg(el, v));
       else {
         const v = "value" in a ? a.value : el && valueOf(el);
         if (v !== undefined && v !== null) msg.value = typeof v === "string" ? v : JSON.stringify(v);
@@ -5334,11 +5456,11 @@
   // struct takes them). The page answers the result ({"options"},
   // {"html"}, {"value"}, {"fields"}, {"js"}, or {}), {"redirect"} (a guard
   // sending the visitor elsewhere) or {"error"}.
-  function pushHTTP(el, a, e, recs, marks, fx) {
+  function pushHTTP(el, a, e, recs, marks, fx, fired) {
     const u = httpURL(location.href);
     if (!u) return marks.forEach(unbusy);
     u.hash = "";
-    const args = JSON.stringify((a.args || []).map((v) => arg(el, v)));
+    const read = (fired || a.args || []).map((v) => arg(el, v)), args = JSON.stringify(read);
     const f = a.form ? (e && e.target && e.target.closest && formAt(e.target)) || (el && formAt(el)) : null;
     const form = f ? JSON.stringify(formOf(f)) : "";
     const id = track(el, a, recs, 0, marks);
@@ -5353,7 +5475,7 @@
     const carry = syncCarry(), states = carry ? JSON.stringify(carry) : "";
     if (a.sv) { // a server function's: its inputs as form data, by name
       init.method = "POST";
-      init.body = serverBody(a.sv, (a.args || []).map((v) => arg(el, v)), f);
+      init.body = serverBody(a.sv, read, f);
       if (a.csrf) init.headers["X-CSRF-Token"] = a.csrf;
     } else if (a.read) {
       u.searchParams.set("_vk_args", args);
