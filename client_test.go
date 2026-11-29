@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,83 @@ func TestLiveJSClient(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 	t.Logf("%s", strings.TrimSpace(string(out)))
+}
+
+// The runtime's client frames: branches, keyed ranges, identity across a
+// patch and a resume, late effects and the dev verifier, in node.
+func TestLiveJSClientFrames(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		testenv.Needs(t, "no node")
+	}
+	out, err := exec.Command(node, "testdata/livejs/clientframes.js", "live.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s", out)
+	}
+	t.Logf("%s", strings.TrimSpace(string(out)))
+}
+
+type clientBoard struct {
+	Rows []clientRow `json:"rows"`
+	open ui.State[bool]
+}
+
+type clientRow struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+var clientBoardProgram = uigen.ClientProgram(`{"v":1,"p":["rows"],"st":["open"],"s":[["for",["p","rows"],null,"r#0",{"tpl":0,"h":[["h",[".",["l","r#0"],"id",0]],["h",[".",["l","r#0"],"id",0]],["h",[".",["l","r#0"],"name",""]]]}]]}`,
+	`<li key={uigen.ClientHole(0, r.ID)} data-vk-key={uigen.ClientHole(1, r.ID)}>{uigen.ClientHole(2, r.Name)}</li>`).View(func(in *uigen.ClientInputs) ui.Node {
+	c := new(clientBoard)
+	uigen.ClientProps(in, c)
+	uigen.ClientSetState(in, "open", &c.open)
+	return c
+})
+
+func (b *clientBoard) Render(ctx context.Context, w io.Writer) error {
+	uigen.States(b)
+	var lis []ui.Node
+	for _, r := range b.Rows {
+		lis = append(lis, ui.HTML(`<li key={uigen.ClientHole(0, r.ID)} data-vk-key={uigen.ClientHole(1, r.ID)}>{uigen.ClientHole(2, r.Name)}</li>`, uigen.ClientHole(0, r.ID), uigen.ClientHole(1, r.ID), uigen.ClientHole(2, r.Name)))
+	}
+	m := uigen.ClientMount(clientBoardProgram, b.Rows, b.open)
+	return ui.HTML(`<ul data-vk-c={m}>{uigen.ClientFrame(0, lis)}</ul>`, m, uigen.ClientFrame(0, lis)).Render(ctx, w)
+}
+
+// A development app renders a client component for the dev verifier: the
+// inputs the browser posts to its program's URL. A program's frames are
+// served compiled: each template's statics and dynamics.
+func TestClientRender(t *testing.T) {
+	html, err := ui.String(t.Context(), &clientBoard{Rows: []clientRow{{1, "Ann"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := html[strings.Index(html, "&#34;c&#34;:&#34;")+len("&#34;c&#34;:&#34;"):]
+	hash = hash[:strings.Index(hash, "&#34;")]
+	if !strings.Contains(html, `<!--vk-c:0--><li data-vk-key="1">Ann</li><!--/vk-c-->`) {
+		t.Errorf("render: %s", html)
+	}
+	srv := httptest.NewServer(New(Only("none")).Get("/", func() ui.Node { return ui.Text("") }).Handler())
+	defer srv.Close()
+	res, err := http.Post(srv.URL+"/_vuka/p/"+hash+".json", "application/json", strings.NewReader(`{"p":{"rows":[{"id":2,"name":"Bo"},{"id":3,"name":"<x>"}]},"st":{"open":true}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(b), `<!--vk-c:0--><li data-vk-key="2">Bo</li><li data-vk-key="3">&lt;x&gt;</li><!--/vk-c-->`) {
+		t.Errorf("render: %d %s", res.StatusCode, b)
+	}
+	res, _ = http.Get(srv.URL + "/_vuka/p/" + hash + ".json")
+	b, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if want := `{"d":[null,["a","data-vk-key",[".",["l","r#0"],"id",0]],["t",[".",["l","r#0"],"name",""]]],"s":["\u003cli","","\u003e","\u003c/li\u003e"]}`; !strings.Contains(string(b), want) {
+		t.Errorf("program: %s\nwant %s", b, want)
+	}
+	if res, _ := http.Post(srv.URL+"/_vuka/p/nope.json", "application/json", strings.NewReader(`{}`)); res.StatusCode != 404 {
+		t.Errorf("unknown program: %d", res.StatusCode)
+	}
 }
 
 func clientMoney(cents int) string { return "$" + strings.Repeat("1", cents) }
