@@ -4163,6 +4163,7 @@
   // does. Until the program and its helpers' twins load, a spot shows what
   // the server rendered.
   const programs = new Map(), mounts = new WeakMap(), helpers = new Map(), helperTags = new Map();
+  const instances = new Map(); // an instance's place (its mount's i) → its mount
   const assetBase = src.origin + src.pathname.replace(/[^/]*$/, "");
   let mountSeq = 0;
   function mountOf(el) {
@@ -4173,9 +4174,10 @@
     let x;
     try { x = JSON.parse(attr); } catch (_) { warn("bad client mount"); return null; }
     if (!m) mounts.set(root, m = { id: "cp:" + ++mountSeq });
-    Object.assign(m, { root, attr, hash: x.c, tag: x.h, st: x.st || {}, k: x.k || [] });
+    Object.assign(m, { root, attr, hash: x.c, tag: x.h, st: x.st || {}, k: x.k || [], i: x.i, z: x.z || null });
     m.confirmed = x.p || {};
     m.layer ||= [];
+    if (x.i) instances.set(x.i, m);
     if (!store.has(m.id)) store.set(m.id, layered(m));
     else relayer(m);
     return m;
@@ -4471,7 +4473,7 @@
     }
     switch (x[0]) {
       case "l": return { v: env && x[1] in env ? env[x[1]] : null };
-      case "p": return { s: m.id, p: x.slice(1) };
+      case "p": return m.pv ? { v: own(m.pv, x[1]) ? m.pv[x[1]] : null } : { s: m.id, p: x.slice(1) };
       case "st": {
         const r = m.st[x[1]];
         if (!r) { warn("a client component's mount has no state " + x[1]); return null; }
@@ -4536,10 +4538,64 @@
         case "u": { const v = cev(m, d[2], env); out += v == null ? "" : goAttr(d[1], typeof v === "string" ? goURL(v, d[3]) : v); break; }
         case "k": out += m.k[d[1]] || ""; break;
         case "f": out += "<!--vk-c:" + d[1] + "-->" + frameHTML(m, prog, d[1], env) + "<!--/vk-c-->"; break;
+        case "c": out += compHTML(m, prog, d[1], env); break;
       }
       out += t.s[i + 1];
     });
     return out;
+  }
+  // A client component inside a frame (client-components.md §11): the
+  // browser makes its instance from the inner's own markup (its program's
+  // r) and the prototype the outer's mount carries for the slot (z: the
+  // inner's mount and the values its markup takes from the server, its
+  // states named under ~vkp~). The instance's place — the outer's (i), the
+  // slot, the keys of the rows around it — names its states, as the
+  // server names them, so a row the server renders and one the browser
+  // makes are one instance. Its props are the prototype's with the slot's
+  // expressions in place; an instance already shown renders with its
+  // pending effects over them.
+  const keyEsc = (s) => encodeURIComponent(String(s)).replace(/[!*'()]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  function goJSON(v) {
+    if (Array.isArray(v)) return "[" + v.map(goJSON).join(",") + "]";
+    if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + goJSON(v[k])).join(",") + "}";
+    return v === undefined ? "null" : JSON.stringify(v).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  }
+  function compHTML(m, prog, slot, env) {
+    const c = prog.s[slot], z = m.z && m.z[slot], ip = z && programs.get(z.m.c);
+    if (!c || c[0] !== "comp" || !z) { warn("client component " + m.hash + " has no prototype for " + slot); return ""; }
+    if (!ip || !ip.ok || !(z.t || ip.prog.r)) { warn("client component " + z.m.c + " can't be made here: its program " + (ip && ip.ok ? "has no markup" : "isn't loaded")); return ""; }
+    const at = m.i + "/" + slot + (c[2] || []).map((k) => "/" + keyEsc(goText(cev(m, k, env)))).join("");
+    const place = (t) => t.split("~vkp~").join(at);
+    const mount = JSON.parse(place(JSON.stringify(z.m))), p = { ...(mount.p || {}) };
+    for (const k in c[1]) p[k] = cev(m, c[1][k], env);
+    mount.p = p;
+    const seen = instances.get(at);
+    let pv = p;
+    if (seen && seen.root.isConnected) for (const l of seen.layer) for (const f of l.fx) pv = applyFx(pv, f);
+    const inner = { id: null, hash: mount.c, pv, st: mount.st || {}, k: mount.k || [] };
+    const t = z.t || ip.prog.r, rk = (z.r || []).map(place);
+    let out = t.s[0];
+    t.d.forEach((d, i) => {
+      if (d) switch (d[0]) {
+        case "m": out += goAttr("data-vk-c", goJSON(mount)); break;
+        case "s": out += '<vk-t data-vk-b="' + escHTML('{"c":' + d[1] + "}") + '">' + escHTML(goText(spotValue(inner, ip.prog, d[1]))) + "</vk-t>"; break;
+        case "b": {
+          let v = spotValue(inner, ip.prog, d[2]);
+          if (typeof v === "boolean" && /^aria-/i.test(d[1])) v = String(v);
+          out += (d[3] && v != null ? goAttr(d[1], typeof v === "string" ? goURL(v, d[4]) : v) : goAttr(d[1], v)) + " data-vk-b-" + d[1].toLowerCase() + '="' + escHTML('{"c":' + d[2] + "}") + '"';
+          break;
+        }
+        case "k": out += rk[d[1]] || ""; break;
+        case "f": out += "<!--vk-c:" + d[1] + "-->" + frameHTML(inner, ip.prog, d[1], {}) + "<!--/vk-c-->"; break;
+      }
+      out += t.s[i + 1];
+    });
+    return out;
+  }
+  function spotValue(m, prog, i) {
+    const s = prog.s[i];
+    if (!s || s[0] !== "x") { warn("client component " + m.hash + " has no expression " + i); return null; }
+    return cev(m, s[1], {});
   }
   // topFrames are the outermost frames of root's markup: each one's
   // marks and slot.
@@ -4576,6 +4632,10 @@
     };
     const frames = p.prog.s.filter((f) => f[0] === "if" || f[0] === "for");
     if (!frames.length) return null;
+    for (const k in m.z || {}) {
+      const ip = program(m.z[k].m.c, m.z[k].m.h);
+      if (!ip.ok) { ip.waiting.add(el); return null; }
+    }
     frames.forEach(scan);
     const b = old.find((o) => o.kind === "frames") || { el, kind: "frames" };
     return Object.assign(b, { m, prog: p.prog, x: ["frames", ...refs] });
@@ -4583,7 +4643,7 @@
   // renderFrames puts each of b's component's outermost frames in place as
   // the program renders it now.
   function renderFrames(b) {
-    const root = b.el, changed = [];
+    const root = b.el, changed = [], placed = [];
     for (const fr of topFrames(root)) {
       const html = frameHTML(b.m, b.prog, fr.slot, {});
       // a frame met first shows the server's render of the inputs it
@@ -4594,12 +4654,14 @@
       quiet(() => { arrangeRows(b, fr, html); morphRange(fr.start, fr.end, html); });
       frameShown.set(fr.start, html);
       changed.push(parent);
+      if (parent === root) for (let n = fr.start.nextSibling; n && n !== fr.end; n = n.nextSibling) if (n.nodeType === 1) placed.push(n);
     }
     if (!changed.length) return;
     // what the new markup holds is attached after it is in place, in the
     // page's order: its bindings, then the effects a patch's elements get
     // (vk:patched — viewport watches, transitions, forms)
     for (const el of changed) if (el.isConnected && el !== root) bindIn(el, el.innerHTML);
+    for (const el of placed) if (el.isConnected) bindIn(el, el.outerHTML);
     emit("vk:patched", { ids: [], client: root });
     if (window.__vkVerify) verifyClient(b);
   }
@@ -4701,6 +4763,7 @@
     if (!p.ok) { p.waiting.add(el); return undefined; }
     const slot = p.prog.s[x.o];
     if (!slot || slot[0] !== "comp") { warn("client component " + m.hash + " has no component " + x.o); return undefined; }
+    if (slot[2]) return undefined; // inside a frame: the frame writes its mount, props and all
     const out = {};
     for (const k in slot[1]) out[k] = clientX(m, slot[1][k]);
     return ["obj", out];
@@ -4823,7 +4886,7 @@
       b.x = x;
       list.push(b);
     }
-    if (el.hasAttribute("data-vk-c")) { const fb = framesBinding(el, old); if (fb) list.push(fb); }
+    if (el.hasAttribute("data-vk-c")) { mountOf(el); const fb = framesBinding(el, old); if (fb) list.push(fb); }
     const fx = el.hasAttribute("data-vk-c") ? feedOf(el) : undefined;
     if (fx) list.push(Object.assign(old.find((o) => o.kind === "fn" && o.name === "data-vk-c") || { el, kind: "fn", name: "data-vk-c", fn: (v) => feed(el, v) }, { x: fx }));
     old.forEach(unsub);
