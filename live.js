@@ -4447,10 +4447,17 @@
     for (const k in slot[1]) out[k] = clientX(m, slot[1][k]);
     return ["obj", out];
   }
+  // The fed props are the inner's confirmed ones (m.confirmed), as a
+  // server's mount's are; with a pending layer (step 4) the write goes
+  // through it — relayer(m) — never straight to the props state.
   function feed(el, v) {
     const m = mountOf(el);
     if (!m || !v) return;
-    const now = { ...(store.get(m.id) || {}), ...v };
+    const base = m.confirmed && m.fed === m.attr ? m.confirmed : store.get(m.id); // a new mount's props are the server's
+    const now = { ...(base || {}), ...v };
+    if (m.fed === m.attr && equal(now, m.confirmed)) return;
+    m.confirmed = now;
+    m.fed = m.attr;
     if (!equal(now, store.get(m.id))) swrite({ s: m.id }, now);
   }
   // client is a client component's for scripts and tests: props sets the
