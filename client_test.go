@@ -41,6 +41,20 @@ func TestLiveJSClientFrames(t *testing.T) {
 	t.Logf("%s", strings.TrimSpace(string(out)))
 }
 
+// A client component's keyed reorders: the browser's own, by the longest
+// run in order, and the server's steps.
+func TestLiveJSReorder(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		testenv.Needs(t, "no node")
+	}
+	out, err := exec.Command(node, "testdata/livejs/reorder.js", "live.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s", out)
+	}
+	t.Logf("%s", strings.TrimSpace(string(out)))
+}
+
 type clientBoard struct {
 	Rows []clientRow `json:"rows"`
 	open ui.State[bool]
