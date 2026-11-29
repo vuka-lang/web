@@ -71,6 +71,55 @@ test("a live patch's new mount brings new props, and the browser's states stay",
   eq([p.$("#t").textContent, p.$("#b").getAttribute("title"), p.$("#b").hasAttribute("hidden"), p.$("#i").hasAttribute("data-on")], ["14", "Cy!", false, true], "patched");
 });
 
+test("a live parent's props patch over the render tree: new values, a keyed list's steps", async () => {
+  const tp = { v: 1, p: ["Title", "Tasks"], lk: { Tasks: ["id"] }, s: [["x", ["len", ["p", "Tasks"]]], ["x", ["p", "Title"]], ["x", [".", ["idx", ["p", "Tasks"], 0, null], "name", ""]]] };
+  const ts = [1, 2, 3, 4].map((id) => ({ id, name: "t" + id }));
+  const attr = (p) => ' data-vk-c="' + j({ c: "h1", p }).replace(/'/g, "&#39;").replace(/"/g, "&#34;") + '"';
+  const frame = { t: 0, s: ['<section id="m"', '><b id="n"><vk-t data-vk-b="{&#34;c&#34;:0}">', '</vk-t></b><i id="t"><vk-t data-vk-b="{&#34;c&#34;:1}">', '</vk-t></i><u id="f"><vk-t data-vk-b="{&#34;c&#34;:2}">', "</vk-t></u></section>"], d: [attr({ Title: "a", Tasks: ts }), "4", "a", "t1"] };
+  const p = page(file, "<section id=\"m\"></section>", { live: true });
+  p.ws().onopen();
+  p.server({ type: "render", ref: 1, v: 2, trees: [{ id: "c0", full: true, tree: frame }] });
+  await loaded(p, tp);
+  const props = () => JSON.parse(p.$("#m").getAttribute("data-vk-c")).p;
+  const shown = () => ["#n", "#t", "#f"].map((s) => p.$(s).textContent);
+  eq(shown(), ["4", "a", "t1"], "rendered");
+  p.server({ type: "patch", ref: 2, trees: [{ id: "c0", tree: { u: { 0: { cp: { Tasks: { k: [-1, 3, { m: 0, u: { id: 1, name: "one" } }, { n: { id: 9, name: "t9" } }] } } } } } }] });
+  eq(props().Tasks.map((t) => t.id), [2, 3, 4, 1, 9], "the steps' order");
+  eq(props().Tasks[3].name, "one", "a moved item's new value");
+  eq(shown(), ["5", "a", "t2"], "the spots follow");
+  p.server({ type: "patch", ref: 3, trees: [{ id: "c0", tree: { u: { 0: { cp: { Title: { v: "b" } } } } } }] });
+  eq([shown(), props().Tasks.length], [["5", "b", "t2"], 5], "a value, the list kept");
+  p.server({ type: "patch", ref: 4, trees: [{ id: "c0", tree: { u: { 0: attr({ Title: "c", Tasks: [] }) } } }] });
+  eq(shown(), ["0", "c", ""], "the mount sent whole");
+});
+
+test("a nested client component takes its props from the outer's inputs, and a live patch's mount after", async () => {
+  const outer = { v: 1, p: ["N"], st: ["open"], s: [["x", ["p", "N"]], ["comp", { Total: ["*", ["p", "N"], 2], On: ["st", "open"] }]] };
+  const inner = { v: 1, p: ["Total", "On", "Name"], s: [["x", ["p", "Total"]], ["x", ["p", "On"]], ["x", ["p", "Name"]]] };
+  const html = (n, on, name) => `<div data-vk-id="c1"><main id="o" data-vk-c='${j({ c: "h1", p: { N: n }, st: { open: open1 } })}'><b id="n"><vk-t data-vk-b='${j({ c: 0 })}'>${n}</vk-t></b>` +
+    `<section id="i" data-vk-c='${j({ c: "h2", o: 1, p: { Total: n * 2, On: on, Name: name } })}'><vk-t id="t" data-vk-b='${j({ c: 0 })}'>${n * 2}</vk-t><vk-t id="on" data-vk-b='${j({ c: 1 })}'>${on}</vk-t><vk-t id="nm" data-vk-b='${j({ c: 2 })}'>${name}</vk-t></section>` +
+    `<button id="tog" data-vk-js-click='${j([["state_toggle", open1]])}'></button></main></div>`;
+  const p = page(file, html(2, false, "a"), { live: true });
+  p.ws().onopen();
+  p.server({ type: "render", ref: 1, html: html(2, false, "a") });
+  for (const [h, prog] of [["h2", inner], ["h1", outer]]) {
+    const f = p.fetches.find((f) => f.url === `http://test/_vuka/p/${h}.json`);
+    if (!f) throw new Error("no fetch of " + h);
+    p.reply(f, { body: JSON.stringify(prog), headers: { "content-type": "application/json" } });
+    await settle();
+  }
+  const shown = () => ["#n", "#t", "#on", "#nm"].map((s) => p.$(s).textContent);
+  eq(shown(), ["2", "4", "false", "a"], "bound");
+  p.fire("#tog", "click");
+  eq(shown(), ["2", "4", "true", "a"], "the outer's state reaches the inner's prop");
+  p.window.vuka.client.props(p.$("#o"), { N: 5 });
+  eq(shown(), ["5", "10", "true", "a"], "the outer's prop reaches the inner's");
+  p.server({ type: "patch", ref: 2, updates: [{ id: "c1", html: html(7, true, "b") }] });
+  eq(shown(), ["7", "14", "true", "b"], "a live patch: both mounts the server's, the inner's own prop too");
+  p.fire("#tog", "click");
+  eq(shown(), ["7", "14", "false", "b"], "still fed after the patch");
+});
+
 test("helpers: the twins load once, from the mount's tag", async () => {
   const hp = { v: 1, p: ["Total"], h: ["app.Money"], s: [["x", ["call", "app.Money", ["p", "Total"]]]] };
   const b = (t) => `<p id="m" data-vk-c='${j({ c: "h1", h: "tg", p: { Total: t } })}'><vk-t id="t" data-vk-b='${j({ c: 0 })}'>$${t / 100}</vk-t></p>`;

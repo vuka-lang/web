@@ -2647,10 +2647,12 @@
   }
   // placesOf maps each item of a block to its index.
   const placesOf = (items) => { const m = new Map(); items.forEach((it, k) => m.set(it, k)); return m; };
-  // increasing marks a longest increasing run of xs.
+  // increasing marks a longest increasing run of xs, its negative values
+  // left out.
   function increasing(xs) {
     const tails = [], prev = [];
     xs.forEach((x, j) => {
+      if (x < 0) return;
       let lo = 0, hi = tails.length;
       while (lo < hi) { const m = (lo + hi) >> 1; if (xs[tails[m]] < x) lo = m + 1; else hi = m; }
       prev[j] = lo ? tails[lo - 1] : -1;
@@ -2859,6 +2861,10 @@
         if (typeof old !== "string") bad("token patch of a non-string");
         return patchText(old, x.p);
       }
+      if (x && x.cp) {
+        if (typeof old !== "string" || !old.startsWith(mountPre)) bad("props patch of a non-mount");
+        return mountPatch(old, x.cp, bad);
+      }
       const now = dyn(x);
       return now && now.c ? switched(old, now) : now;
     };
@@ -3047,6 +3053,27 @@
   // patchText applies a token patch: both strings cut before every "<" and
   // after every ">", '"' and "&#34;"; n copies the next n old tokens, -n
   // skips them, a string is inserted, [p, n] copies n old tokens from p.
+  // mountPatch applies a live parent's patch of a client component's props
+  // ({"cp": {prop: {"v": value} | {"k": steps}}}, ui's ClientMountPatch) to
+  // its mount attribute, a tree's dynamic: the props it names take their
+  // new values, a keyed list's steps applied to it (stepValues), no diff:
+  // the rows of the range over it come in the same patch, moved by the
+  // tree's own steps.
+  const mountPre = ' data-vk-c="';
+  function mountPatch(old, cp, bad) {
+    let m;
+    try { m = JSON.parse(unattr(old.slice(mountPre.length, -1))); } catch (_) { bad("mount"); }
+    if (!m.p) bad("props patch of a mount with none");
+    for (const k in cp) {
+      const ch = cp[k];
+      if (!(k in m.p) || !ch) bad("props patch of prop " + k);
+      if (ch.k) {
+        try { m.p[k] = stepValues(m.p[k] || [], ch.k); } catch (_) { bad("steps of prop " + k); }
+      } else m.p[k] = ch.v;
+    }
+    return mountPre + attrText(JSON.stringify(m)) + '"';
+  }
+  const unattr = (s) => s.replace(/&(#\d+|#x[0-9a-f]+|amp|lt|gt|quot|apos);/gi, (e, c) => c[0] === "#" ? String.fromCodePoint(c[1] === "x" || c[1] === "X" ? parseInt(c.slice(2), 16) : +c.slice(1)) : { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[c.toLowerCase()]);
   function patchText(old, steps) {
     const toks = old.split(/(?=<)|(?<=>|"|&#34;)/);
     let out = "", i = 0;
@@ -4022,6 +4049,7 @@
       case "*": return ev(a) * ev(b);
       case "len": return size(ev(a));
       case "class": { const out = {}; for (const k in a) out[k] = !!ev(a[k]); return out; }
+      case "obj": { const out = {}; for (const k in a) out[k] = ev(a[k]); return out; }
       // a client component's (clientX): Go's integer division and
       // conversion, a field or an index with the zero Go reads where JSON
       // has nothing, fmt's text of a number, strconv's fixed precision, a
@@ -4305,7 +4333,7 @@
       const shown = frameShown.get(fr.start);
       if (shown === undefined || shown === html) { frameShown.set(fr.start, html); continue; }
       const parent = fr.start.parentNode;
-      quiet(() => morphRange(fr.start, fr.end, html));
+      quiet(() => { arrangeRows(b, fr, html); morphRange(fr.start, fr.end, html); });
       frameShown.set(fr.start, html);
       changed.push(parent);
     }
@@ -4316,6 +4344,34 @@
     for (const el of changed) if (el.isConnected && el !== root) bindIn(el, el.innerHTML);
     emit("vk:patched", { ids: [], client: root });
     if (window.__vkVerify) verifyClient(b);
+  }
+  // arrangeRows puts a keyed range's rows (a for frame, fr, one element an
+  // item) in the order of html, its new markup, before the morph fills in
+  // what changed. Rows already in order stay: a live parent's patch moved
+  // them as the server's steps said (the tree's {"k": …} of the rows,
+  // arrange). Any other reorder — a list the browser changed — is
+  // reorderPlan's: a longest run stays, the rest move once each. A
+  // new row is html's; a row that would move while it holds the focus
+  // leaves the order to the morph.
+  function arrangeRows(b, fr, html) {
+    const f = b.prog.s[fr.slot];
+    if (!f || f[0] !== "for") return;
+    const rows = [];
+    for (let n = fr.start.nextSibling; n && n !== fr.end; n = n.nextSibling) {
+      if (n.nodeType === 1) rows.push(n);
+      else if (n.nodeType !== 3 || n.data.trim()) return;
+    }
+    const parent = fr.start.parentNode, tmp = parent.cloneNode(false);
+    tmp.innerHTML = html;
+    const fresh = Array.from(tmp.childNodes).filter((n) => n.nodeType === 1);
+    if (fresh.length !== Array.from(tmp.childNodes).filter((n) => n.nodeType !== 3 || n.data.trim()).length) return;
+    const keys = rows.map((r) => r.getAttribute("data-vk-key")), next = fresh.map((r) => r.getAttribute("data-vk-key"));
+    if (keys.includes(null) || next.includes(null) || new Set(keys).size !== keys.length || new Set(next).size !== next.length) return;
+    if (keys.length === next.length && keys.every((k, i) => k === next[i])) return; // in order: a live patch's tree moved them already
+    const plan = reorderPlan(keys, next);
+    const f0 = document.activeElement;
+    if (f0 && f0 !== document.body && rows.some((r, i) => r.contains(f0) && plan.from.some((x, j) => x === i && !plan.stay[j]))) return;
+    placeRows(parent, rows, plan, (j) => fresh[j], fr.end);
   }
   // morphRange morphs the nodes between start and end into html, parsed
   // where they are: the parent's other children stay as they are.
@@ -4372,6 +4428,31 @@
     fix(c);
     return c.outerHTML;
   }
+  // feedOf is the props a nested client component (its mount's o, a slot
+  // of the component its root is in: ["comp", {prop: expression}]) takes
+  // from the outer's inputs, as one expression; undefined while the
+  // outer's program loads, or for none. feed writes them into its props,
+  // as the browser's: the server's next mount of it brings its own.
+  function feedOf(el) {
+    let x;
+    try { x = JSON.parse(el.getAttribute("data-vk-c")); } catch (_) { return undefined; }
+    if (!x || typeof x.o !== "number") return undefined;
+    const up = el.parentElement && el.parentElement.closest("[data-vk-c]"), m = up && mountOf(up);
+    if (!m) { warn("a nested client component outside another"); return undefined; }
+    const p = program(m.hash, m.tag);
+    if (!p.ok) { p.waiting.add(el); return undefined; }
+    const slot = p.prog.s[x.o];
+    if (!slot || slot[0] !== "comp") { warn("client component " + m.hash + " has no component " + x.o); return undefined; }
+    const out = {};
+    for (const k in slot[1]) out[k] = clientX(m, slot[1][k]);
+    return ["obj", out];
+  }
+  function feed(el, v) {
+    const m = mountOf(el);
+    if (!m || !v) return;
+    const now = { ...(store.get(m.id) || {}), ...v };
+    if (!equal(now, store.get(m.id))) swrite({ s: m.id }, now);
+  }
   // client is a client component's for scripts and tests: props sets the
   // props of the component el roots, as a live parent's patch would.
   const client = {
@@ -4387,7 +4468,49 @@
       swrite({ s: m.id }, props);
       flushStates();
     },
+    reorder: (parent, nodes, keys, next, make, end) => placeRows(parent, nodes, reorderPlan(keys, next), make, end || null),
+    stepped: (items, steps) => stepValues(items, steps),
   };
+  // A keyed range's rows in an order only the browser knows of — a list
+  // a state holds, rewritten — are diffed here (reorderPlan): the old keys
+  // mapped to their rows, the new order's old indices, a longest
+  // increasing run of them kept in place, the rest moved. The plan is from
+  // — each new row's old index, -1 for a new one — and stay, the rows that
+  // don't move; placeRows applies it backwards with insertBefore, each row
+  // put before the one after it, so a row moves at most once. (A server's
+  // patch needs none of it: the server knows both orders and ships the
+  // steps, {"k": …}, for the rows and for the list prop: stepValues.)
+  function reorderPlan(keys, next) {
+    const at = new Map();
+    keys.forEach((k, i) => at.set(k, i));
+    const from = next.map((k) => { const i = at.get(k); if (i === undefined) return -1; at.delete(k); return i; });
+    return { from, stay: increasing(from) };
+  }
+  // stepValues is items after a list prop's steps ({"k": steps}, ui's
+  // listSteps): n > 0 the next n old items, -n the next n skipped, {m: i}
+  // old item i moved here (u: its new value), {u: v} the next old item
+  // now v, {n: v} a new one.
+  function stepValues(items, steps) {
+    const out = [];
+    let i = 0;
+    for (const st of steps) {
+      if (typeof st === "number") { if (st > 0) out.push(...items.slice(i, i + st)); i += Math.abs(st); }
+      else if (st.m !== undefined) out.push("u" in st ? st.u : items[st.m]);
+      else if ("u" in st) { out.push(st.u); i++; }
+      else out.push(st.n);
+    }
+    return out;
+  }
+  // placeRows puts parent's rows, nodes in order (before end), as plan says:
+  // the rows it doesn't take removed, a new row made by make(j), and the
+  // moving rows inserted backwards. The rows in their new order.
+  function placeRows(parent, nodes, plan, make, end) {
+    const { from, stay } = plan, taken = new Set(from);
+    nodes.forEach((n, i) => { if (!taken.has(i) && n.parentNode === parent) parent.removeChild(n); });
+    const out = from.map((i, j) => i >= 0 ? nodes[i] : make(j));
+    for (let j = out.length - 1, ref = end; j >= 0; ref = out[j--]) if (!stay[j] || out[j].parentNode !== parent) parent.insertBefore(out[j], ref);
+    return out;
+  }
   // bindIn binds every element in root, whose HTML is html, that has
   // bindings, and unbinds those that lost theirs.
   // scoped, a frame-scoped morph's containers and the rows it morphed
@@ -4429,6 +4552,8 @@
       list.push(b);
     }
     if (el.hasAttribute("data-vk-c")) { const fb = framesBinding(el, old); if (fb) list.push(fb); }
+    const fx = el.hasAttribute("data-vk-c") ? feedOf(el) : undefined;
+    if (fx) list.push(Object.assign(old.find((o) => o.kind === "fn" && o.name === "data-vk-c") || { el, kind: "fn", name: "data-vk-c", fn: (v) => feed(el, v) }, { x: fx }));
     old.forEach(unsub);
     list.forEach((b) => { b.deps = deps(b.x); b.deps.forEach((d) => { if (!subs.has(d[0])) subs.set(d[0], new Set()); subs.get(d[0]).add(b); }); });
     list.length ? bound.set(el, list) : bound.delete(el);
