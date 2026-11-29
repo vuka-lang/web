@@ -5351,7 +5351,11 @@
     if (p) p.timer = setTimeout(() => { if (ctl) ctl.abort(); settle(id, true, null, "no reply in time"); }, a.timeout || 10000);
     const init = { credentials: "same-origin", signal: ctl ? ctl.signal : undefined, headers: { "Vk-Push": a.m } };
     const carry = syncCarry(), states = carry ? JSON.stringify(carry) : "";
-    if (a.read) {
+    if (a.sv) { // a server function's: its inputs as form data, by name
+      init.method = "POST";
+      init.body = serverBody(a.sv, (a.args || []).map((v) => arg(el, v)), f);
+      if (a.csrf) init.headers["X-CSRF-Token"] = a.csrf;
+    } else if (a.read) {
       u.searchParams.set("_vk_args", args);
       if (form) u.searchParams.set("_vk_form", form);
       if (states) u.searchParams.set("_vk_states", states);
@@ -5374,6 +5378,62 @@
       settle(id, false, body);
     }, (err) => settle(id, true, null, err && err.name === "AbortError" ? "no reply in time" : String(err && err.message || err)));
   }
+
+  // serverBody is a server function's inputs as form data: each argument
+  // by its input's name (a struct's fields by theirs), then the enclosing
+  // form's fields when its struct comes from them.
+  function serverBody(names, args, form) {
+    const body = new URLSearchParams();
+    const put = (k, v) => {
+      if (v === undefined || v === null) return;
+      if (Array.isArray(v)) return v.forEach((x) => put(k, x));
+      body.append(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+    };
+    args.forEach((v, i) => {
+      if (v !== null && typeof v === "object" && !Array.isArray(v)) for (const k in v) put(k, v[k]);
+      else put(names[i], v);
+    });
+    if (form) for (const [k, vs] of Object.entries(formOf(form))) vs.forEach((v) => body.append(k, v));
+    return body;
+  }
+  // A form posting to a server function (<form method="post"
+  // action={fn}>, ui.ServerAction) works with no script: the browser posts
+  // it and the server answers a 303 back to the page. With the runtime the
+  // same fields go by fetch, and the page is loaded again in place, unless
+  // the form's own submit handler took the event.
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (e.defaultPrevented || !form || form.tagName !== "FORM") return;
+    const u = httpURL(form.getAttribute("action") || "");
+    const ref = u && u.origin === location.origin && u.searchParams.get("_vk_server");
+    if (!ref) return;
+    e.preventDefault();
+    if (form.getAttribute("aria-busy") === "true") return; // its post in flight
+    form.setAttribute("aria-busy", "true");
+    form.removeAttribute("data-vk-failed");
+    u.searchParams.delete("_vk_server");
+    u.hash = "";
+    const body = new URLSearchParams();
+    for (const [k, vs] of Object.entries(formOf(form, e.submitter))) vs.forEach((v) => body.append(k, v));
+    fetch(u.href, { method: "POST", body, credentials: "same-origin", cache: "no-store", headers: { "Vk-Push": ref } })
+      .then((res) => res.json().catch(() => ({})).then((b) => ({ res, b })))
+      .then(({ res, b }) => {
+        form.removeAttribute("aria-busy");
+        if (b.redirect) return go(String(b.redirect)).catch(() => {});
+        if (!res.ok || b.error) {
+          form.setAttribute("data-vk-failed", "");
+          const msg = b.error && b.error.message || "the server answered " + res.status;
+          form.dispatchEvent(new CustomEvent("vk:error", { bubbles: true, detail: { error: msg, fn: "server" } }));
+          return fail(msg);
+        }
+        form.dispatchEvent(new CustomEvent("vk:served", { bubbles: true, detail: b }));
+        move(location.href, true, null, true, true);
+      }, (err) => {
+        form.removeAttribute("aria-busy");
+        form.setAttribute("data-vk-failed", "");
+        fail("live: a server function: " + (err && err.message || err));
+      });
+  });
 
   // setOptions puts list — {value, label}, or {group, options} for an
   // <optgroup> — in sel: a leading option whose value is "" (a placeholder)
