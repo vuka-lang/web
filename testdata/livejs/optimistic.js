@@ -185,6 +185,27 @@ test("without effects a push is today's: refused at once when disconnected", asy
   eq([p.$("#n").textContent, p.$("#b").hasAttribute("data-vk-failed")], ["2", true], "failed");
 });
 
+test("effects on a keyed range: the frame renders the pending items, the server's list replaces them", async () => {
+  const fp = { v: 1, p: ["Rows"], s: [["for", ["p", "Rows"], null, "r#0", { s: ["<li", "", ">", "</li>"], d: [null, ["a", "data-vk-key", [".", ["l", "r#0"], "id", 0]], ["t", [".", ["l", "r#0"], "name", ""]]] }]] };
+  const chain = [["optimistic", { fx: [["remove", ["Rows", { k: "id", v: 1 }]], ["append", ["Rows"], { id: 9, name: "new" }]] }], ["push", { h: "c1:swap" }]];
+  const li = (rs) => rs.map((r) => `<li data-vk-key="${r.id}">${r.name}</li>`).join("");
+  const fh = (rs) => `<div data-vk-id="c1"><div id="m" data-vk-c='${j({ c: "h1", p: { Rows: rs } })}'><ul id="ul"><!--vk-c:0-->${li(rs)}<!--/vk-c--></ul><button id="b" data-vk-js-click='${j(chain)}'></button></div></div>`;
+  const rs = [{ id: 1, name: "a" }, { id: 2, name: "b" }];
+  const p = page(file, fh(rs), { live: true });
+  p.ws().onopen();
+  p.server({ type: "render", ref: 0, html: fh(rs) });
+  const f = p.fetches.find((f) => f.url === "http://test/_vuka/p/h1.json");
+  p.reply(f, { body: JSON.stringify(fp), headers: { "content-type": "application/json" } });
+  await settle();
+  const keys = () => [...p.$("#ul").children].map((e) => e.getAttribute("data-vk-key"));
+  const b = p.$("#ul").children[1];
+  p.fire("#b", "click");
+  eq(keys(), ["2", "9"], "pending: 1 gone, 9 in");
+  eq(p.$("#ul").children[0] === b, true, "item 2 kept its element");
+  p.server({ type: "patch", ref: events(p).pop().ref, updates: [{ id: "c1", html: fh([{ id: 2, name: "b" }, { id: 7, name: "seven" }]) }] });
+  eq(keys(), ["2", "7"], "the server's list");
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {
