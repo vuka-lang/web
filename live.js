@@ -65,7 +65,13 @@
     busy.forEach((b) => { release(b.el); if (b.held) b.held(); });
     busy.clear();
     edgeRefs.forEach((_, r) => edgeReplied(r));
-    [...preds.keys()].forEach((r) => settle(r, true));
+    // an optimistic push waits for the next join: one queued is sent then,
+    // one sent without a reply settles once the join's render has shown
+    // what the server has (lostSettle)
+    [...preds].forEach(([r, p]) => {
+      if (!p.fx) return settle(r, true);
+      if (!p.queued) { clearTimeout(p.timer); p.lost = true; }
+    });
     replies.forEach((w) => w.reject(new Error("live: the connection closed")));
     replies.clear();
   }
@@ -265,9 +271,11 @@
         markActive();
         emit("vk:patched", { ids: ["c0"], join: true });
         pushed(m.js);
+        [...preds].forEach(([r, p]) => { if (p.lost) settle(r, true, null, "the connection closed before its reply"); });
         waiting.splice(0).forEach((f) => f());
         break;
       case "patch": {
+        if (m.ref) unlayer(preds.get(m.ref));
         let ups = m.updates || [];
         if (m.trees) {
           try {
@@ -3142,6 +3150,7 @@
         if (rec && ops.slice(i + 1, j).some((o) => o[0] === "push")) { // a skipped push still ends a segment
           (rec.skipped ||= []).push(...rec.filter((o) => o.removed)); // a Before that stops puts these back
           rec.length = 0;
+          if (rec.fx) rec.fx.length = 0;
         }
         i = j;
       }
@@ -3151,7 +3160,10 @@
       } else if (name === "key") {
         if (!e || !(a.keys || []).some((k) => keyMatches(e, k))) return;
       } else if (name === "optimistic") {
-        if (rec) rec.opt = true;
+        if (rec) {
+          rec.opt = true;
+          if (a.fx) (rec.fx ||= []).push({ at: a.to ? targets(el, a.to)[0] : el, fx: a.fx });
+        }
       } else if (name === "once") {
         if (!e || ran(el, e.type)) return;
       } else if (name === "prevent") {
@@ -3283,6 +3295,21 @@
     if (sent) p.timer = setTimeout(() => { fail("live: no reply to event " + id, id); settle(id, true); }, a.timeout || 10000);
     return id;
   }
+  // sendQueued sends an optimistic push queued while the page wasn't
+  // joined, its record moving from its local id to the message's ref.
+  function sendQueued(local, msg, el, form) {
+    const p = preds.get(local);
+    if (!p) return; // settled while it waited: a navigation
+    flush();
+    const id = send(msg, el, form);
+    if (!id) return settle(local, true, null, "not connected");
+    preds.delete(local);
+    p.queued = false;
+    preds.set(id, p);
+    p.recs.forEach((r) => { if (r.pending === local) r.pending = id; });
+    p.timer = setTimeout(() => { fail("live: no reply to event " + id, id); settle(id, true); }, p.a.timeout || 10000);
+    claim(id, el, p.a);
+  }
   // settle ends a push: error says it failed (msg its message, what
   // ui.LoadError reads in its on_error), else result is what its handler
   // returned, put into the push's targets. A target a later push claimed
@@ -3294,6 +3321,7 @@
     if (!p) return;
     preds.delete(id);
     clearTimeout(p.timer);
+    fxSettle(p, error);
     const el = p.el;
     if (el && ![...preds.values()].some((q) => q.el === el)) el.removeAttribute("data-vk-pending");
     if (error && !p.a.keep) for (let i = p.recs.length; i--;) undo(p.recs[i]);
@@ -4139,14 +4167,127 @@
     try { x = JSON.parse(attr); } catch (_) { warn("bad client mount"); return null; }
     if (!m) mounts.set(root, m = { id: "cp:" + ++mountSeq });
     Object.assign(m, { attr, hash: x.c, tag: x.h, st: x.st || {}, k: x.k || [] });
-    const props = x.p || {};
-    if (!store.has(m.id)) store.set(m.id, props);
-    else if (!equal(store.get(m.id), props)) {
-      const was = serverWrite;
-      serverWrite = true;
-      try { swrite({ s: m.id }, props); } finally { serverWrite = was; }
-    }
+    m.confirmed = x.p || {};
+    m.layer ||= [];
+    if (!store.has(m.id)) store.set(m.id, layered(m));
+    else relayer(m);
     return m;
+  }
+  // The pending layer (ui.JS.Optimistic's effects): a mount keeps its
+  // confirmed props, the server's, and a queue of pending effects, each a
+  // push's; its props state is what the effects make of the confirmed
+  // props, computed again when either changes. A push settling takes its
+  // effects off the queue (fxSettle): it never restores a snapshot, so
+  // the server's props always win.
+  function layered(m) {
+    let v = m.confirmed;
+    for (const l of m.layer) for (const f of l.fx) v = applyFx(v, f);
+    return v;
+  }
+  function relayer(m) {
+    const v = layered(m);
+    if (equal(store.get(m.id), v)) return;
+    const was = serverWrite;
+    serverWrite = true;
+    try { swrite({ s: m.id }, v); } finally { serverWrite = was; }
+  }
+  // applyFx is v with one effect applied, as ui.ApplyEffects applies it:
+  // ["set"|"add"|"toggle"|"append"|"prepend"|"remove", path, arg]. Each
+  // object and list on the path is copied; a path reaching nothing, or a
+  // value of another kind than the op takes, leaves v as it is.
+  function applyFx(v, eff) {
+    const [op, path, arg] = Array.isArray(eff) ? eff : [];
+    if (!Array.isArray(path) || !path.length) return v;
+    const obj = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+    const leaf = (cur) => {
+      const none = cur === undefined || cur === null;
+      switch (op) {
+        case "set": return [arg === undefined ? null : arg];
+        case "add": return none || typeof cur === "number" ? [(none ? 0 : cur) + (typeof arg === "number" ? arg : 0)] : null;
+        case "toggle": return none || typeof cur === "boolean" ? [!cur] : null;
+        case "append": case "prepend":
+          if (!none && !Array.isArray(cur)) return null;
+          return [op === "append" ? [...(cur || []), arg] : [arg, ...(cur || [])]];
+      }
+      return null;
+    };
+    const keyOf = (x) => x === undefined ? "null" : JSON.stringify(x);
+    const at = (cur, i) => {
+      const step = path[i], last = i === path.length - 1;
+      if (obj(cur)) {
+        if (typeof step !== "string") return null;
+        const out = { ...cur };
+        if (last) {
+          if (op === "remove") { if (!own(cur, step)) return null; delete out[step]; return out; }
+          const nv = leaf(own(cur, step) ? cur[step] : undefined);
+          if (!nv) return null;
+          out[step] = nv[0];
+          return out;
+        }
+        const nv = at(own(cur, step) ? cur[step] : undefined, i + 1);
+        if (!nv) return null;
+        out[step] = nv;
+        return out;
+      }
+      if (Array.isArray(cur)) {
+        let j = -1;
+        if (typeof step === "number") { if (Number.isInteger(step) && step >= 0 && step < cur.length) j = step; }
+        else if (obj(step)) { const want = keyOf(step.v); j = cur.findIndex((it) => obj(it) && keyOf(it[step.k]) === want); }
+        if (j < 0) return null;
+        const out = cur.slice();
+        if (last) {
+          if (op === "remove") { out.splice(j, 1); return out; }
+          const nv = leaf(cur[j]);
+          if (!nv) return null;
+          out[j] = nv[0];
+          return out;
+        }
+        const nv = at(cur[j], i + 1);
+        if (!nv) return null;
+        out[j] = nv;
+        return out;
+      }
+      return null;
+    };
+    return at(v, 0) || v;
+  }
+  // takeFx is the effects the running chain declared for its next push,
+  // each with the mount it changes.
+  function takeFx() {
+    const fx = rec && rec.fx ? rec.fx.splice(0) : [];
+    return fx.flatMap(({ at, fx }) => {
+      const m = at && at.closest ? mountOf(at) : null;
+      if (!m) { warn("ui.JS.Optimistic: no client component around the element its effects change"); return []; }
+      return [{ m, fx }];
+    });
+  }
+  // layer puts a push's effects on their mounts' queues.
+  function layer(p, fx) {
+    if (!p || !fx.length) return;
+    p.fx = fx;
+    fx.forEach(({ m, fx }) => { m.layer.push({ p, fx }); relayer(m); });
+    flushStates();
+  }
+  // fxSettle takes a settled push's effects off their queues: over the
+  // socket the reply's patch has brought the server's props; over HTTP
+  // (p.http), a success brings none, so its effects become the confirmed
+  // props'.
+  function fxSettle(p, error) {
+    if (!p.fx) return;
+    for (const m of new Set(p.fx.map((x) => x.m))) {
+      const mine = m.layer.filter((l) => l.p === p);
+      m.layer = m.layer.filter((l) => l.p !== p);
+      if (!error && p.http) for (const l of mine) for (const f of l.fx) m.confirmed = applyFx(m.confirmed, f);
+      relayer(m);
+    }
+    p.fx = null;
+    flushStates();
+  }
+  // unlayer takes a replying push's effects off before its patch applies,
+  // so the server's props aren't shown with the effects applied twice;
+  // settling it renders what is left.
+  function unlayer(p) {
+    if (p && p.fx) p.fx.forEach(({ m }) => { m.layer = m.layer.filter((l) => l.p !== p); });
   }
   // program is the program hash names, loading; once it is ready the spots
   // waiting for it bind.
@@ -4453,12 +4594,11 @@
   function feed(el, v) {
     const m = mountOf(el);
     if (!m || !v) return;
-    const base = m.confirmed && m.fed === m.attr ? m.confirmed : store.get(m.id); // a new mount's props are the server's
-    const now = { ...(base || {}), ...v };
+    const now = { ...(m.confirmed || {}), ...v }; // mountOf read a new mount's props, the server's, into m.confirmed
     if (m.fed === m.attr && equal(now, m.confirmed)) return;
     m.confirmed = now;
     m.fed = m.attr;
-    if (!equal(now, store.get(m.id))) swrite({ s: m.id }, now);
+    relayer(m);
   }
   // client is a client component's for scripts and tests: props sets the
   // props of the component el roots, as a live parent's patch would.
@@ -4472,11 +4612,19 @@
     props: (el, props) => {
       const m = el && el.hasAttribute && el.hasAttribute("data-vk-c") ? mountOf(el) : null;
       if (!m) return warn("vuka.client.props: not a client component's root");
-      swrite({ s: m.id }, props);
+      m.confirmed = props;
+      relayer(m);
       flushStates();
     },
     reorder: (parent, nodes, keys, next, make, end) => placeRows(parent, nodes, reorderPlan(keys, next), make, end || null),
     stepped: (items, steps) => stepValues(items, steps),
+    // apply is props with effects applied in order (ui.ApplyEffects').
+    apply: (props, effects) => (effects || []).reduce(applyFx, props),
+    // pending is the effects waiting on the component el roots, in order.
+    pending: (el) => {
+      const m = el && el.hasAttribute && el.hasAttribute("data-vk-c") ? mountOf(el) : null;
+      return m ? m.layer.flatMap((l) => l.fx) : [];
+    },
   };
   // A keyed range's rows in an order only the browser knows of — a list
   // a state holds, rewritten — are diffed here (reorderPlan): the old keys
@@ -4902,11 +5050,11 @@
     push: (el, a, e) => {
       if (a.before) return beforePush(el, a, e);
       if (a.vkGo) a.vkGo();
-      const recs = rec ? rec.splice(0) : [];
-      if (a.m) return pushHTTP(el, a, e, recs, rec && rec.busy ? rec.busy.splice(0) : []);
+      const recs = rec ? rec.splice(0) : [], fx = takeFx();
+      if (a.m) return pushHTTP(el, a, e, recs, rec && rec.busy ? rec.busy.splice(0) : [], fx);
       if (!a.h) return; // rendered without a session, and no method to call over HTTP
       if (!live) return warn("a push command needs a live page");
-      if (!joined) return settle(track(el, a, recs, 0, rec && rec.busy && rec.busy.splice(0)), true, null, "not connected"); // not sent: it fails at once
+      if (!joined && !fx.length) return settle(track(el, a, recs, 0, rec && rec.busy && rec.busy.splice(0)), true, null, "not connected"); // not sent: it fails at once
       const type = a.event || (e ? e.type : "push");
       const msg = { type: "event", target: a.h, event: type };
       if (e && typeof e.key === "string") msg.key = e.key;
@@ -4919,12 +5067,20 @@
       if (form && type === "submit" && form.hasAttribute("data-vk-form") && (form.getAttribute("data-vk-submit") || "prevent") === "prevent" &&
         [...busy.values()].some((b) => b.form === form)) return; // a struct form's submit in flight: this one is dropped
       if (form) msg.form = formOf(form, type === "submit" && e && e.submitter);
-      flush();
       const marks = rec && rec.busy ? rec.busy.splice(0) : [];
+      if (!joined) { // an optimistic push waits for the connection, its effects shown
+        const id = track(el, a, recs, 0, marks), p = preds.get(id);
+        p.queued = true;
+        layer(p, fx);
+        waiting.push(() => sendQueued(id, msg, el, type === "submit" ? form : null));
+        return;
+      }
+      flush();
       const id = send(msg, el, type === "submit" ? form : null);
       if (id) {
         track(el, a, recs, id, marks);
         claim(id, el, a);
+        layer(preds.get(id), fx);
         if (rec) rec.sent = id;
       } else marks.forEach(unbusy);
     },
@@ -5178,7 +5334,7 @@
   // struct takes them). The page answers the result ({"options"},
   // {"html"}, {"value"}, {"fields"}, {"js"}, or {}), {"redirect"} (a guard
   // sending the visitor elsewhere) or {"error"}.
-  function pushHTTP(el, a, e, recs, marks) {
+  function pushHTTP(el, a, e, recs, marks, fx) {
     const u = httpURL(location.href);
     if (!u) return marks.forEach(unbusy);
     u.hash = "";
@@ -5190,6 +5346,8 @@
     if (rec) rec.sent = id;
     const ctl = typeof AbortController === "function" ? new AbortController() : null;
     const p = preds.get(id);
+    if (p) p.http = true;
+    layer(p, fx || []);
     if (p) p.timer = setTimeout(() => { if (ctl) ctl.abort(); settle(id, true, null, "no reply in time"); }, a.timeout || 10000);
     const init = { credentials: "same-origin", signal: ctl ? ctl.signal : undefined, headers: { "Vk-Push": a.m } };
     const carry = syncCarry(), states = carry ? JSON.stringify(carry) : "";
