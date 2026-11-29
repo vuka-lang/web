@@ -88,6 +88,11 @@ func (a *App) pushCalls(s, page *routeSpec, h http.Handler) (http.Handler, error
 		if ref == "" {
 			ref = r.Header.Get(OptionsHeader)
 		}
+		plain := false // a plain form's post to a server function, made before any script ran
+		if ref == "" && r.Method == http.MethodPost {
+			ref = r.URL.Query().Get(ui.ServerField)
+			plain = ref != ""
+		}
 		if ref == "" || r.Method != http.MethodGet && r.Method != http.MethodPost {
 			h.ServeHTTP(w, r)
 			return
@@ -95,7 +100,15 @@ func (a *App) pushCalls(s, page *routeSpec, h http.Handler) (http.Handler, error
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Add("Vary", PushHeader+", "+OptionsHeader)
 		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-			a.writeError(w, r, errCrossOrigin, false)
+			a.writeError(w, r, errCrossOrigin, plain)
+			return
+		}
+		if ui.IsServerRef(ref) {
+			a.serverCall(w, r, s, guards, pathNames, ref, plain, limit)
+			return
+		}
+		if plain {
+			h.ServeHTTP(w, r)
 			return
 		}
 		r2 := r.Clone(r.Context())
