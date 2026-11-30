@@ -1,16 +1,16 @@
-package web
+// Package dotenv reads .env files, for web and web/config.
+package dotenv
 
 import (
 	"bytes"
 	"strings"
+	"sync/atomic"
 
 	"github.com/vuka-lang/vuka/v2/diag"
 )
 
-// dotenv parses a .env file. Each value is expanded as it is read, from the
-// process environment, then the keys the file defined before it, then vars
-// (the files read before it). Errors name the file and line, never a value.
-type dotenv struct {
+// parser reads one .env file.
+type parser struct {
 	name   string
 	src    string
 	i      int
@@ -18,11 +18,15 @@ type dotenv struct {
 	lookup func(string) (string, bool)
 }
 
-type envPair struct{ key, value string }
+// Pair is one KEY=value of a file.
+type Pair struct{ Key, Value string }
 
-func parseDotEnv(name string, data []byte, env func(string) (string, bool), vars map[string]string) ([]envPair, error) {
+// Parse reads a .env file. Each value is expanded as it is read, from the
+// process environment, then the keys the file defined before it, then vars
+// (the files read before it). Errors name the file and line, never a value.
+func Parse(name string, data []byte, env func(string) (string, bool), vars map[string]string) ([]Pair, error) {
 	defined := map[string]string{}
-	p := &dotenv{name: name, line: 1, lookup: func(k string) (string, bool) {
+	p := &parser{name: name, line: 1, lookup: func(k string) (string, bool) {
 		if v, ok := env(k); ok {
 			return v, true
 		}
@@ -33,7 +37,7 @@ func parseDotEnv(name string, data []byte, env func(string) (string, bool), vars
 		return v, ok
 	}}
 	p.src = strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))), "\r\n", "\n")
-	var out []envPair
+	var out []Pair
 	for p.i < len(p.src) {
 		k, v, ok, err := p.entry()
 		if err != nil {
@@ -41,24 +45,24 @@ func parseDotEnv(name string, data []byte, env func(string) (string, bool), vars
 		}
 		if ok {
 			defined[k] = v
-			out = append(out, envPair{k, v})
+			out = append(out, Pair{k, v})
 		}
 	}
 	return out, nil
 }
 
-func (p *dotenv) errorf(format string, args ...any) error {
+func (p *parser) errorf(format string, args ...any) error {
 	return diag.New("E0416", format, args...).AtLine(p.name, p.line)
 }
 
-func (p *dotenv) skipBlanks() {
+func (p *parser) skipBlanks() {
 	for p.i < len(p.src) && (p.src[p.i] == ' ' || p.src[p.i] == '\t') {
 		p.i++
 	}
 }
 
 // rest consumes the remainder of the line, which may hold only a comment.
-func (p *dotenv) rest() error {
+func (p *parser) rest() error {
 	p.skipBlanks()
 	if p.i < len(p.src) && p.src[p.i] != '\n' && p.src[p.i] != '#' {
 		return p.errorf("unexpected text after the closing quote")
@@ -67,7 +71,7 @@ func (p *dotenv) rest() error {
 	return nil
 }
 
-func (p *dotenv) nextLine() {
+func (p *parser) nextLine() {
 	if j := strings.IndexByte(p.src[p.i:], '\n'); j >= 0 {
 		p.i += j + 1
 		p.line++
@@ -79,7 +83,7 @@ func (p *dotenv) nextLine() {
 func isKeyStart(c byte) bool { return c == '_' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 func isKeyByte(c byte) bool  { return isKeyStart(c) || '0' <= c && c <= '9' }
 
-func (p *dotenv) entry() (key, value string, ok bool, err error) {
+func (p *parser) entry() (key, value string, ok bool, err error) {
 	p.skipBlanks()
 	if p.i == len(p.src) || p.src[p.i] == '\n' || p.src[p.i] == '#' {
 		p.nextLine()
@@ -154,7 +158,7 @@ func (p *dotenv) entry() (key, value string, ok bool, err error) {
 
 // expand replaces $VAR, ${VAR} and ${VAR:-default} in s; with escapes, it
 // also reads \n \t \r \" \\ and \$ (a literal dollar sign).
-func (p *dotenv) expand(s string, escapes bool, line int) (string, error) {
+func (p *parser) expand(s string, escapes bool, line int) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -225,4 +229,18 @@ func validKey(k string) bool {
 		}
 	}
 	return true
+}
+
+var origin atomic.Pointer[func(string) bool]
+
+// SetOrigin installs web's EnvFromFile, which web/config asks without
+// importing web.
+func SetOrigin(f func(string) bool) { origin.Store(&f) }
+
+// FromFile reports whether web read the variable key from an env file.
+func FromFile(key string) bool {
+	if f := origin.Load(); f != nil {
+		return (*f)(key)
+	}
+	return false
 }
