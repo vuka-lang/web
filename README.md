@@ -253,6 +253,33 @@ Errors and logs name variables and files, never values. Keep `.env` and
 `.env.example` with the keys and harmless values instead; in production, set
 real environment variables.
 
+## vuka.toml at run time
+
+Package `config` reads the app's tables of `vuka.toml`. `vuka build` embeds
+the module's file (`config.Embed`, from a generated file in the main
+package); under `vuka run` the module's file is read as is. Each key
+resolves on its own, highest first: the environment (`db.port` is
+`DB_PORT`), env files (the ones above, those a top-level `dotenv = [".env",
+"!required.env"]` names, `.env.local`/`.env` beside the binary — never over
+the real environment), the file `--config` or `VUKA_CONFIG` names,
+`vuka.toml` beside the binary, the embedded copy, declared defaults. `${VAR}`
+and `${VAR:-default}` expand at run time.
+
+```go
+var Pay = config.Section("pay", PayConfig{Retries: 3}) // strict: a key no field takes fails Build with file:line
+
+cfg := Pay.Get()
+port := config.Get("db.port", 5432)
+v, _ := config.Lookup("db.port") // v.Layer, v.Source
+```
+
+`app.Build()` calls `config.Boot()`, reporting a bad value (naming the
+variable or file:line, never the value), an unknown key in a section and a
+missing required env file with the rest. An override file setting a key only
+`vuka build` reads (`[ui]`, `[compile]`, …; more with `config.BuildTime`)
+logs a warning. `app --config-dump` prints each key, its value (secrets
+masked), its layer and where it was set, and exits.
+
 ## Parameters
 
 Each parameter binds by its type and name:

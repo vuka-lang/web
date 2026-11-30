@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vuka-lang/vuka/v2/diag"
+	"github.com/vuka-lang/web/v2/internal/dotenv"
 )
 
 // envLoad is one reading of a list of env files from one directory.
@@ -43,6 +44,7 @@ var envState struct {
 // them. Loading other files (DotEnv, NoDotEnv, LoadEnv with a list, or
 // another working directory) first takes back what this load set.
 func init() {
+	dotenv.SetOrigin(EnvFromFile)
 	l := loadEnv(nil)
 	envState.Lock()
 	envState.boot = l
@@ -168,17 +170,17 @@ func loadEnv(files []string) *envLoad {
 			errs = append(errs, fmt.Errorf("web: reading %s: %w", name, err))
 			continue
 		}
-		pairs, err := parseDotEnv(name, data, os.LookupEnv, vars)
+		pairs, err := dotenv.Parse(name, data, os.LookupEnv, vars)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		for _, p := range pairs {
-			if reservedEnv(p.key) {
-				log.Printf("web: %s sets %s, which only the real environment may set: ignored", name, p.key)
+			if reservedEnv(p.Key) {
+				log.Printf("web: %s sets %s, which only the real environment may set: ignored", name, p.Key)
 				continue
 			}
-			vars[p.key] = p.value
+			vars[p.Key] = p.Value
 		}
 		l.loaded = append([]string{name}, l.loaded...)
 	}
@@ -267,11 +269,11 @@ func (a *App) checkRequired() error {
 	}
 	if a.env != nil {
 		if data, err := os.ReadFile(filepath.Join(a.env.dir, ".env.example")); err == nil {
-			pairs, _ := parseDotEnv(".env.example", data, func(string) (string, bool) { return "", true }, nil)
+			pairs, _ := dotenv.Parse(".env.example", data, func(string) (string, bool) { return "", true }, nil)
 			var also []string
 			for _, p := range pairs {
-				if os.Getenv(p.key) == "" && !slices.Contains(missing, p.key) && !slices.Contains(also, p.key) {
-					also = append(also, p.key)
+				if os.Getenv(p.Key) == "" && !slices.Contains(missing, p.Key) && !slices.Contains(also, p.Key) {
+					also = append(also, p.Key)
 				}
 			}
 			if len(also) > 0 {

@@ -24,6 +24,7 @@ import (
 	"github.com/vuka-lang/ui/v2"
 	"github.com/vuka-lang/vuka/v2"
 	"github.com/vuka-lang/vuka/v2/diag"
+	"github.com/vuka-lang/web/v2/config"
 	"github.com/vuka-lang/web/v2/cron"
 )
 
@@ -504,6 +505,9 @@ func (a *App) build() (http.Handler, error) {
 		}
 		fmt.Fprintln(os.Stderr, "web: the app serves no GraphQL schema: mount one with web.GraphQL(\"/graphql\")")
 		os.Exit(1)
+	}
+	if err := config.Boot(); err != nil {
+		errs = append(errs, err)
 	}
 	errs = append(errs, takeEnvErrors()...) // the routes' middleware may read Env
 	if err := a.checkRequired(); err != nil {

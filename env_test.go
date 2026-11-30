@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vuka-lang/vuka/v2/diag"
+	"github.com/vuka-lang/web/v2/internal/dotenv"
 )
 
 // envSandbox moves the test into a fresh module directory holding files. The
@@ -86,7 +87,7 @@ func TestParseDotEnv(t *testing.T) {
 		{"unterminated brace", "A=${B", "", "unterminated ${\n --> f.env:1"},
 		{"bad reference", "A=${1B}", "", "bad variable reference ${1B}\n --> f.env:1"},
 	} {
-		pairs, err := parseDotEnv("f.env", []byte(c.src), lookup, nil)
+		pairs, err := dotenv.Parse("f.env", []byte(c.src), lookup, nil)
 		if c.err != "" {
 			if err == nil || diag.Of(err) != "E0416" || !strings.Contains(err.Error(), "error[E0416]: "+c.err) {
 				t.Errorf("%s: err %v; want %q", c.name, err, c.err)
@@ -95,7 +96,7 @@ func TestParseDotEnv(t *testing.T) {
 		}
 		var got []string
 		for _, p := range pairs {
-			got = append(got, p.key+"="+p.value)
+			got = append(got, p.Key+"="+p.Value)
 		}
 		if err != nil || strings.Join(got, "|") != c.want {
 			t.Errorf("%s: %q, %v; want %q", c.name, strings.Join(got, "|"), err, c.want)
@@ -104,7 +105,7 @@ func TestParseDotEnv(t *testing.T) {
 }
 
 func TestParseDotEnvHidesValues(t *testing.T) {
-	_, err := parseDotEnv(".env", []byte(`TOKEN="s3cr3t`), os.LookupEnv, nil)
+	_, err := dotenv.Parse(".env", []byte(`TOKEN="s3cr3t`), os.LookupEnv, nil)
 	if err == nil || strings.Contains(err.Error(), "s3cr3t") {
 		t.Errorf("err %v: should fail without the value", err)
 	}
