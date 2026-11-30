@@ -4098,10 +4098,27 @@
       case "ftoa": return goFloat(ev(a));
       case "fixed": return goFixed(ev(a), b);
       case "call": { const f = helpers.get(a); if (f) return f(...x.slice(2).map(ev)); warn("no helper " + a + ": its twin didn't load"); return undefined; }
+      // a derived twin's branch, and Go's runes: []rune(s), string(rs),
+      // string(r), a slice of a list
+      case "?": return ev(a) ? ev(b) : ev(x[3]);
+      case "runes": return Array.from(String(ev(a)), (c) => c.codePointAt(0));
+      case "rstr": { let out = ""; for (const c of ev(a) || []) out += goRune(c); return out; }
+      case "chr": return goRune(ev(a));
+      case "slice": { const v = ev(a), lo = ev(b), hi = ev(x[3]); return (v || []).slice(lo, hi == null ? undefined : hi); }
     }
     warn("unknown state expression " + op);
   }
   const own = (o, k) => o !== null && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
+  // goRune is string(r): U+FFFD for what isn't a code point of text.
+  const goRune = (c) => String.fromCodePoint(Number.isInteger(c) && c >= 0 && c <= 0x10ffff && (c < 0xd800 || c > 0xdfff) ? c : 0xfffd);
+  // derived is a helper's twin the compiler derived from its Go body
+  // (a program's hd): [params, body], the body an expression over
+  // ["l", param].
+  const derived = ([ps, body]) => (...args) => {
+    const env = {};
+    ps.forEach((p, i) => { env[p] = args[i]; });
+    return ev(clientX(null, body, env));
+  };
   // goFloat is a float64 as fmt's %v prints it: its shortest digits, in
   // %e form when its exponent is below -4 or at least 6.
   function goFloat(v) {
@@ -4415,7 +4432,11 @@
     if (p) return p;
     programs.set(hash, p = { prog: null, waiting: new Set() });
     fetch(assetBase + "p/" + hash + ".json").then((r) => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
-      .then((prog) => { p.prog = prog; return (prog.h || []).some((n) => !helpers.has(n)) ? twins(tag) : null; })
+      .then((prog) => {
+        p.prog = prog;
+        for (const n in prog.hd || {}) if (!helpers.has(n)) helpers.set(n, derived(prog.hd[n]));
+        return (prog.h || []).some((n) => !helpers.has(n)) ? twins(tag) : null;
+      })
       .then(() => {
         p.ok = true;
         const els = [...p.waiting];
