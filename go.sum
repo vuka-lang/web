@@ -30,6 +30,8 @@ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/vuka-lang/orm/v2 v2.18.0 h1:mSqqbEFs6yGORSQMdKSeL6wzOGQYYCkcXUVIXPRFb9k=
 github.com/vuka-lang/orm/v2 v2.18.0/go.mod h1:0o9nj3EulmDuJAe4VhjQNE9N6tXEuOXfh6aFJmV7ZEw=
+github.com/vuka-lang/orm/v2 v2.25.1-0.20261129054926-77a1f8aaa869 h1:IiXdB6lLYX8+x8jWB4g/lBMN5LXlsgNLYZMZYFXEx0A=
+github.com/vuka-lang/orm/v2 v2.25.1-0.20261129054926-77a1f8aaa869/go.mod h1:Wghch8hA28aoDDIhWAbIPn+GqE/8S0IeIBgq19rMKVI=
 github.com/vuka-lang/ui/v2 v2.24.1-0.20261123072622-9f3254a16b47 h1:F0+RILmcQNIlWfdA4wRzSk6thm9H+KDnx8heTWarg9A=
 github.com/vuka-lang/ui/v2 v2.24.1-0.20261123072622-9f3254a16b47/go.mod h1:PuueGfRVp++8JGmTIerATtgP1QCBkee+I6ww6v0BHWk=
 github.com/vuka-lang/ui/v2 v2.25.0 h1:XaClzX2xQGOr0Ll4BPgRqVwLfrcFNY+pd8UpaXLsVN8=
@@ -52,10 +54,14 @@ github.com/vuka-lang/ui/v2 v2.25.1-0.20261130053227-e1fd8f28e613 h1:KCO6e6aIj9IF
 github.com/vuka-lang/ui/v2 v2.25.1-0.20261130053227-e1fd8f28e613/go.mod h1:QWoe4bUTUzpuI5h0c1dxovT2eYCNPgPhqu9JMP++QRY=
 github.com/vuka-lang/ui/v2 v2.25.1-0.20261130054027-d6612e21ee9b h1:63nSe7aBc7YX2e0h57NXuZueByIO2LScGZCeEaoJChg=
 github.com/vuka-lang/ui/v2 v2.25.1-0.20261130054027-d6612e21ee9b/go.mod h1:QWoe4bUTUzpuI5h0c1dxovT2eYCNPgPhqu9JMP++QRY=
+github.com/vuka-lang/ui/v2 v2.25.1-0.20261130175716-ac4cc9680091 h1:mXoktU1xKwTiFWw5ErK6uYF1kdpvG7lxD4EC1yWY6d8=
+github.com/vuka-lang/ui/v2 v2.25.1-0.20261130175716-ac4cc9680091/go.mod h1:ueX/2kiPkqj0epm7PsmFoHznGk0+oUWNBcQ7N4qYwxE=
 github.com/vuka-lang/vuka/v2 v2.24.1-0.20261123072555-d4fb1f7ce763 h1:+HBD9TxOYg2bwSg5vrTLY+i5XhZiiew9kkcmM8lmrZY=
 github.com/vuka-lang/vuka/v2 v2.24.1-0.20261123072555-d4fb1f7ce763/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
 github.com/vuka-lang/vuka/v2 v2.25.0 h1:YUh7Nl98DpRZm0dg7X8VUn46PhB47GAMuirQ7D9eAPw=
 github.com/vuka-lang/vuka/v2 v2.25.0/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
+github.com/vuka-lang/vuka/v2 v2.25.1-0.20261130175220-edc171031641 h1:uojfZNgw0t76jBrMvu4RTpk+EbUP5Qp41WBpVJAceGw=
+github.com/vuka-lang/vuka/v2 v2.25.1-0.20261130175220-edc171031641/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 golang.org/x/crypto v0.58.0 h1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=
