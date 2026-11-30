@@ -43,6 +43,7 @@ func TestEffectsCoherence(t *testing.T) {
 		"Count": 2, "Open": false, "Title": "orders", "Tags": []string{"a"},
 		"Rows":  []row{{1, "a", false, 1}, {7, "b", true, 2.5}, {9, "c", false, 0}},
 		"Owner": map[string]any{"Name": "Ann", "Roles": []string{"admin"}},
+		"Tasks": []map[string]any{{"meta": map[string]any{"id": 1}, "done": false}, {"meta": map[string]any{"id": 7}, "done": true}, {"done": false}},
 	}
 	p := ui.Prop
 	cases := [][]ui.Effect{
@@ -62,6 +63,10 @@ func TestEffectsCoherence(t *testing.T) {
 		{p("Title").Add(1), p("Count").Toggle(), p("Title").Append("x"), p("Owner", "Name", "x").Set(1)},
 		{p("Missing").Remove(), p("Missing", "deep").Set(1)},
 		{p("Rows", ui.Item("ID", nil), "Done").Set(true)},
+		// a key path: an item keyed by a nested field
+		{p("Tasks", ui.ItemAt([]string{"meta", "id"}, 7), "done").Toggle(), p("Tasks", ui.ItemAt([]string{"meta", "id"}, 1)).Remove()},
+		{p("Tasks", ui.ItemAt([]string{"meta"}, map[string]any{"id": 7}), "done").Set(false), p("Tasks", ui.ItemAt([]string{"meta", "nope"}, nil), "done").Set(1)},
+		{p("Tasks", ui.ItemAt([]string{"meta", "id"}, 7), "tags").Append("x"), p("Rows", ui.ItemAt([]string{"ID"}, 9), "Qty").Add(1)},
 	}
 	var in [][2]any
 	var want []any

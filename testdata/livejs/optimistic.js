@@ -206,6 +206,112 @@ test("effects on a keyed range: the frame renders the pending items, the server'
   eq(keys(), ["2", "7"], "the server's list");
 });
 
+// A keyed range whose rows hold a handler the server rendered once, into
+// the mount (["k", 0]): what it reads of the row is a fire-time operand,
+// {"$x": …}, read when the event fires from the item the button is in.
+const X = (x) => ({ $x: x });
+const rid = X([".", ["l", "r#0"], "id", 0]);
+const rowsProg = {
+  v: 1, p: ["Rows"],
+  s: [["for", ["p", "Rows"], null, "r#0", { s: ["<li", "", "", ">", "<button", ">done</button></li>"], d: [null, ["a", "data-vk-key", [".", ["l", "r#0"], "id", 0]], ["a", "data-done", [".", ["l", "r#0"], "done", false]], ["t", [".", ["l", "r#0"], "name", ""]], ["k", 0]] }]],
+};
+const complete = [["optimistic", { fx: [["set", ["Rows", { k: "id", v: rid }, "done"], true]], states: false, src: "rows.vuka.html:3" }], ["push", { h: "c1:complete", args: [rid] }]];
+const addRow = [["optimistic", { fx: [["append", ["Rows"], { id: 9, name: "new", done: false }]], states: false }], ["push", { h: "c1:add", args: ["new"] }]];
+function rowsHTML(rs, chain = complete) {
+  const k = ` data-vk-js-click='${j(chain)}'`;
+  const li = rs.map((r) => `<li data-vk-key="${r.id}"${r.done ? " data-done" : ""}>${r.name}<button${k}>done</button></li>`).join("");
+  return `<div data-vk-id="c1"><div id="m" data-vk-c='${j({ c: "h2", p: { Rows: rs }, k: [k] })}'><ul id="ul"><!--vk-c:0-->${li}<!--/vk-c--></ul><button id="add" data-vk-js-click='${j(addRow)}'>add</button></div></div>`;
+}
+async function rowsPage(rs, opts = {}, prog = rowsProg) {
+  const p = page(file, rowsHTML(rs), { live: true, ...opts });
+  p.ws().onopen();
+  p.server({ type: "render", ref: 0, html: rowsHTML(rs) });
+  if (opts.unloaded) return p;
+  const f = p.fetches.find((f) => f.url === "http://test/_vuka/p/h2.json");
+  p.reply(f, { body: JSON.stringify(prog), headers: { "content-type": "application/json" } });
+  await settle();
+  return p;
+}
+const btn = (p, key) => p.$(`#ul li[data-vk-key="${key}"] button`);
+const ab = [{ id: 1, name: "a", done: false }, { id: 2, name: "b", done: false }];
+
+test("a frame's handler reads its row when the event fires: the push's argument and the effect's key", async () => {
+  const p = await rowsPage(ab);
+  p.fire(btn(p, 2), "click");
+  const ev = events(p).pop();
+  eq(ev.args, [2], "the row's id, read at the click");
+  eq(pending(p), [["set", ["Rows", { k: "id", v: 2 }, "done"], true]], "the effect, its key frozen");
+  eq([p.$('li[data-vk-key="2"]').hasAttribute("data-done"), p.$('li[data-vk-key="1"]').hasAttribute("data-done")], [true, false], "row 2 shown done");
+  p.fire(btn(p, 1), "click");
+  eq(events(p).pop().args, [1], "the other row's");
+});
+
+test("a row the pending layer appended: its handler reads its own item", async () => {
+  const p = await rowsPage(ab);
+  p.fire("#add", "click");
+  eq([...p.$("#ul").children].map((e) => e.getAttribute("data-vk-key")), ["1", "2", "9"], "the appended row");
+  p.fire(btn(p, 9), "click");
+  eq(events(p).pop().args, [9], "the new row's id, from the pending props");
+  eq(p.$('li[data-vk-key="9"]').hasAttribute("data-done"), true, "its effect over the pending row");
+});
+
+test("nested keyed ranges, an item keyed by a nested field: each frame's row, outermost first", async () => {
+  const gid = X([".", ["l", "g#0"], "id", 0]), mid = X([".", [".", ["l", "r#1"], "meta", null], "id", 0]);
+  const chain = [["optimistic", { fx: [["toggle", ["Groups", { k: "id", v: gid }, "rows", { k: ["meta", "id"], v: mid }, "done"]]], states: false }], ["push", { h: "c1:flip", args: [gid, mid] }]];
+  const k = ` data-vk-js-click='${j(chain)}'`;
+  const prog = {
+    v: 1, p: ["Groups"],
+    s: [
+      ["for", ["p", "Groups"], null, "g#0", { s: ["<section", "", ">", "</section>"], d: [null, ["a", "data-vk-key", [".", ["l", "g#0"], "id", 0]], ["f", 1]] }],
+      ["for", [".", ["l", "g#0"], "rows", null], null, "r#1", { s: ["<p", "", "", ">", "</p>"], d: [null, ["a", "data-vk-key", [".", [".", ["l", "r#1"], "meta", null], "id", 0]], ["a", "data-done", [".", ["l", "r#1"], "done", false]], ["k", 0]] }],
+    ],
+  };
+  const gs = [{ id: 1, rows: [{ meta: { id: 5 }, done: false }] }, { id: 2, rows: [{ meta: { id: 5 }, done: false }, { meta: { id: 6 }, done: false }] }];
+  const html = (gs) => `<div data-vk-id="c1"><div id="m" data-vk-c='${j({ c: "h3", p: { Groups: gs }, k: [k] })}'><!--vk-c:0-->${gs.map((g) => `<section data-vk-key="${g.id}"><!--vk-c:1-->${g.rows.map((r) => `<p data-vk-key="${r.meta.id}"${r.done ? " data-done" : ""}><button${k}></button></p>`).join("")}<!--/vk-c--></section>`).join("")}<!--/vk-c--></div></div>`;
+  const p = page(file, html(gs), { live: true });
+  p.ws().onopen();
+  p.server({ type: "render", ref: 0, html: html(gs) });
+  p.reply(p.fetches.find((f) => f.url === "http://test/_vuka/p/h3.json"), { body: JSON.stringify(prog), headers: { "content-type": "application/json" } });
+  await settle();
+  p.fire(p.$('section[data-vk-key="2"] p[data-vk-key="5"] button'), "click");
+  eq(events(p).pop().args, [2, 5], "the group's id and the row's");
+  eq(pending(p), [["toggle", ["Groups", { k: "id", v: 2 }, "rows", { k: ["meta", "id"], v: 5 }, "done"]]], "the effect's path");
+  eq([p.$('section[data-vk-key="2"] p[data-vk-key="5"]').hasAttribute("data-done"), p.$('section[data-vk-key="1"] p[data-vk-key="5"]').hasAttribute("data-done")], [true, false], "the row in group 2 alone");
+});
+
+test("relative effects replay over newer server props", async () => {
+  const chain = [["optimistic", { fx: [["add", ["Count"], 1], ["toggle", ["Open"]]] }], ["push", { h: "c1:like" }]];
+  const p = await joined({ Count: 2, Rows: [], Open: false }, chain);
+  p.fire("#b", "click");
+  eq(p.$("#n").textContent, "3", "predicted");
+  p.window.vuka.client.props(p.$("#m"), { Count: 10, Rows: [], Open: true }); // another push's answer
+  eq([p.$("#n").textContent, p.window.vuka.client.apply({ Count: 10, Open: true }, pending(p))], ["11", { Count: 11, Open: false }], "the add and the toggle over the server's new props, not a snapshot");
+});
+
+test("a handler whose row can't be read (the program not loaded) isn't sent", async () => {
+  const p = await rowsPage(ab, { unloaded: true });
+  p.fire(btn(p, 2), "click");
+  eq([events(p).length, pending(p).length, btn(p, 2).hasAttribute("data-vk-failed")], [0, 0, true], "refused, nothing sent");
+});
+
+test("in development an acked push's effects are checked against the server's props, once a place", async () => {
+  const p = await rowsPage(ab, { dev: true });
+  p.fire(btn(p, 2), "click");
+  p.server({ type: "patch", ref: events(p).pop().ref, updates: [{ id: "c1", html: rowsHTML(ab) }] });
+  const w = () => p.logs.filter((l) => /predicted/.test(l));
+  eq(w(), ["warn vuka: the effect at rows.vuka.html:3 predicted Rows[id=2].done = true; the server rendered false"], "the drift, with the attribute's place");
+  p.fire(btn(p, 2), "click");
+  p.server({ type: "patch", ref: events(p).pop().ref, updates: [{ id: "c1", html: rowsHTML(ab) }] });
+  eq(w().length, 1, "warned once");
+  p.fire(btn(p, 1), "click");
+  p.server({ type: "patch", ref: events(p).pop().ref, updates: [{ id: "c1", html: rowsHTML([{ id: 1, name: "a", done: true }, ab[1]]) }] });
+  eq(w().length, 1, "the server agreeing: nothing");
+  const q = await rowsPage(ab);
+  q.fire(btn(q, 2), "click");
+  q.server({ type: "patch", ref: events(q).pop().ref, updates: [{ id: "c1", html: rowsHTML(ab) }] });
+  eq(q.logs.filter((l) => /predicted/.test(l)), [], "not in production");
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {
