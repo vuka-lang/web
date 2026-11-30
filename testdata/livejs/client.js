@@ -135,6 +135,24 @@ test("helpers: the twins load once, from the mount's tag", async () => {
   eq(p.$("#t").textContent, "$3", "followed");
 });
 
+test("derived twins: a program's hd, no script; a hand twin wins", async () => {
+  const plural = [["0", "1"], ["?", ["==", ["l", "0"], 1], ["+", "1 ", ["l", "1"]], ["+", ["+", ["itoa", ["l", "0"]], " "], ["+", ["l", "1"], "s"]]]];
+  const cut = [["0", "1"], ["?", ["<=", ["len", ["runes", ["l", "0"]]], ["l", "1"]], ["l", "0"], ["+", ["rstr", ["slice", ["runes", ["l", "0"]], 0, ["l", "1"]]], "…"]]];
+  const dp = { v: 1, p: ["N", "S"], h: ["app.Plural", "app.Cut"], hd: { "app.Plural": plural, "app.Cut": cut },
+    s: [["x", ["call", "app.Plural", ["p", "N"], "item"]], ["x", ["call", "app.Cut", ["p", "S"], 3]], ["x", ["chr", ["idx", ["runes", ["p", "S"]], 0, 0]]]] };
+  const b = `<p id="m" data-vk-c='${j({ c: "h1", h: "tg", p: { N: 1, S: "日本語です" } })}'><vk-t id="a" data-vk-b='${j({ c: 0 })}'>1 item</vk-t> <vk-t id="b" data-vk-b='${j({ c: 1 })}'></vk-t> <vk-t id="c" data-vk-b='${j({ c: 2 })}'></vk-t></p>`;
+  const p = page(file, b);
+  await loaded(p, dp);
+  eq(p.doc.head.querySelector("script"), null, "no twins' script");
+  eq([p.$("#a").textContent, p.$("#b").textContent, p.$("#c").textContent], ["1 item", "日本語…", "日"], "bound");
+  p.window.vuka.client.props(p.$("#m"), { N: 3, S: "ab" });
+  eq([p.$("#a").textContent, p.$("#b").textContent, p.$("#c").textContent], ["3 items", "ab", "a"], "followed");
+  const q = page(file, b);
+  q.window.vuka.helper("app.Plural", () => "hand");
+  await loaded(q, dp);
+  eq(q.$("#a").textContent, "hand", "the hand twin");
+});
+
 test("a class switched by spots: each name its own slot", async () => {
   const cp = { v: 1, p: ["On"], st: ["open"], s: [["x", ["p", "On"]], ["x", ["st", "open"]]] };
   const p = page(file, `<p id="m" class="card" data-vk-c='${j({ c: "h1", p: { On: false }, st: { open: open1 } })}' data-vk-b-class='${j(["class", { card: true, on: { c: 0 }, open: { c: 1 } }])}'><button id="tog" data-vk-js-click='${j([["state_toggle", open1]])}'></button></p>`);
