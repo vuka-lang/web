@@ -359,19 +359,26 @@ func (h *hub) deliver(topic string, msg any) {
 		}
 		return
 	}
+	var to []*conn
 	if topic == "" {
-		h.each(func(c *conn) { c.post(topic, msg) })
-		return
+		h.each(func(c *conn) { to = append(to, c) })
+	} else {
+		sh := h.shard(topic)
+		sh.mu.Lock()
+		to = make([]*conn, 0, len(sh.topics[topic]))
+		for c := range sh.topics[topic] {
+			to = append(to, c)
+		}
+		sh.mu.Unlock()
 	}
-	sh := h.shard(topic)
-	sh.mu.Lock()
-	to := make([]*conn, 0, len(sh.topics[topic]))
-	for c := range sh.topics[topic] {
-		to = append(to, c)
+	// Several takers of one publish meet in a BroadcastGroup, so pages
+	// sharing a BroadcastKey render it once (vuka-lang/ui#137).
+	var share *sharedBatch
+	if len(to) > 1 {
+		share = newSharedBatch(len(to))
 	}
-	sh.mu.Unlock()
 	for _, c := range to {
-		c.post(topic, msg)
+		c.postShared(topic, msg, share)
 	}
 }
 
@@ -446,11 +453,14 @@ type conn struct {
 type delivery struct {
 	topic string
 	msg   any
+	share *sharedBatch // the publish's group, when several connections take it (nil otherwise)
 }
 
-func (c *conn) post(topic string, msg any) {
+func (c *conn) post(topic string, msg any) { c.postShared(topic, msg, nil) }
+
+func (c *conn) postShared(topic string, msg any, share *sharedBatch) {
 	c.mu.Lock()
-	c.inbox = append(c.inbox, delivery{topic, msg})
+	c.inbox = append(c.inbox, delivery{topic, msg, share})
 	c.mu.Unlock()
 	select {
 	case c.wake <- struct{}{}:
@@ -564,6 +574,13 @@ func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request
 			c.s.Close()
 		}
 		c.dropShared()
+		c.mu.Lock()
+		left := c.inbox
+		c.inbox = nil
+		c.mu.Unlock()
+		for _, d := range left {
+			d.share.done() // a group never waits for a connection that left
+		}
 	}()
 	// The reader keeps reading while the loop is busy, so a navigate that
 	// leaves the page is seen behind the events queued before it.
@@ -1605,6 +1622,11 @@ func (c *conn) broadcasts(ctx context.Context, run []delivery) bool {
 		msgs[i] = liveproto.Message{Topic: d.topic, Msg: d.msg}
 	}
 	c.doing = "broadcast " + cmp.Or(run[0].topic, `""`)
+	defer func() {
+		for _, d := range run {
+			d.share.done()
+		}
+	}()
 	end := noop
 	if c.tb != nil {
 		end = c.recordInfo(run)
@@ -1614,7 +1636,18 @@ func (c *conn) broadcasts(ctx context.Context, run []delivery) bool {
 	if release == nil {
 		return false
 	}
-	m := c.answer(func() any { return c.s.InfoBatch(msgs) })
+	// One delivery taken by several connections shares its renders through
+	// the publish's group; a run that coalesced several publishes isn't the
+	// same batch as another connection's, so it renders on its own
+	// (vuka-lang/ui#137). A follower waits only on a key a session claimed
+	// while holding its own permit, so the gate can't deadlock.
+	var m any
+	if sb, ok := c.s.(liveproto.SharedBatcher); ok && len(run) == 1 && run[0].share != nil {
+		g := run[0].share.g
+		m = c.answer(func() any { return sb.InfoBatchShared(msgs, g) })
+	} else {
+		m = c.answer(func() any { return c.s.InfoBatch(msgs) })
+	}
 	release()
 	if c.varsRefused() {
 		return false

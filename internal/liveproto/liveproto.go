@@ -200,11 +200,34 @@ func (x native) NavigateFrom(ref int, url string, rt live.Route, ahead *live.Ses
 }
 
 func (x native) InfoBatch(ms []Message) any {
+	p, err := x.s.InfoBatch(deliveries(ms))
+	return x.infoReply(p, err)
+}
+
+// SharedBatcher is a Session that shares a batch's renders across the
+// sessions one publish is delivered to (live.Session.InfoBatchShared): a
+// transport that formed a group calls it, and falls back to InfoBatch on a
+// Session without it.
+type SharedBatcher interface {
+	InfoBatchShared(ms []Message, g *live.BroadcastGroup) any
+}
+
+func (x native) InfoBatchShared(ms []Message, g *live.BroadcastGroup) any {
+	p, err := x.s.InfoBatchShared(deliveries(ms), g)
+	return x.infoReply(p, err)
+}
+
+func deliveries(ms []Message) []live.Delivery {
 	ds := make([]live.Delivery, len(ms))
 	for i, m := range ms {
 		ds[i] = live.Delivery{Topic: m.Topic, Msg: m.Msg}
 	}
-	p, err := x.s.InfoBatch(ds)
+	return ds
+}
+
+// infoReply is a broadcast reply's message: the error, the patch, or
+// nothing.
+func (x native) infoReply(p live.Patch, err error) any {
 	switch {
 	case err != nil:
 		return live.ServerMessage{Type: live.Error, Error: x.s.ErrorText(err)}
