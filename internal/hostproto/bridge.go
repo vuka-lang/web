@@ -50,6 +50,11 @@ type Caps struct {
 	// may carry flash messages, which the engine shows as a Go page's
 	// web.Flash; the cap tells a host whether the engine knows them.
 	Flash bool
+	// Session ("session"): calls carry the visitor (their "visitor"
+	// param), and results of mount, event, update and request may write
+	// the visitor's session (their "session"). Without, the engine sets
+	// no session cookie.
+	Session bool
 }
 
 // The caps' names in ready's "caps".
@@ -64,6 +69,7 @@ const (
 	CapUploads     = "uploads"
 	CapErrors      = "errors"
 	CapFlash       = "flash"
+	CapSession     = "session"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -92,6 +98,8 @@ func ParseCaps(names []string) Caps {
 			c.Errors = true
 		case CapFlash:
 			c.Flash = true
+		case CapSession:
+			c.Session = true
 		}
 	}
 	return c
@@ -129,6 +137,9 @@ func (c Caps) List() []string {
 	}
 	if c.Flash {
 		out = append(out, CapFlash)
+	}
+	if c.Session {
+		out = append(out, CapSession)
 	}
 	return out
 }

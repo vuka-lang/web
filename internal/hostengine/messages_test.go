@@ -152,15 +152,15 @@ func startFlashEngine(t *testing.T) string {
 	return base
 }
 
-// browser is a client keeping cookies, asking for HTML, following no
+// htmlClient is a client keeping cookies, asking for HTML, following no
 // redirect.
-func browser(t *testing.T) *http.Client {
+func htmlClient(t *testing.T) *http.Client {
 	t.Helper()
 	jar, _ := cookiejar.New(nil)
 	return &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func visit(t *testing.T, c *http.Client, method, url string, html bool) (*http.Response, string) {
+func browserVisit(t *testing.T, c *http.Client, method, url string, html bool) (*http.Response, string) {
 	t.Helper()
 	req, _ := http.NewRequest(method, url, nil)
 	if html {
@@ -183,26 +183,26 @@ func visit(t *testing.T, c *http.Client, method, url string, html bool) (*http.R
 // router's plain 404 stays.
 func TestEngineErrorPages(t *testing.T) {
 	base := startFlashEngine(t)
-	c := browser(t)
-	res, body := visit(t, c, "GET", base+"/nope", true)
+	c := htmlClient(t)
+	res, body := browserVisit(t, c, "GET", base+"/nope", true)
 	if res.StatusCode != 404 || !strings.Contains(body, `<title>404 Not Found</title>`) ||
 		!strings.Contains(body, `<body><main class="nf"><h1>404 Not Found</h1><p>not found</p></main></body>`) ||
 		res.Header.Get("Content-Type") != "text/html; charset=utf-8" {
 		t.Fatalf("GET /nope: %d %v %s", res.StatusCode, res.Header, body)
 	}
-	if res, body := visit(t, c, "HEAD", base+"/nope", true); res.StatusCode != 404 || body != "" {
+	if res, body := browserVisit(t, c, "HEAD", base+"/nope", true); res.StatusCode != 404 || body != "" {
 		t.Fatalf("HEAD /nope: %d %s", res.StatusCode, body)
 	}
-	if res, body := visit(t, c, "GET", base+"/nope", false); res.StatusCode != 404 || strings.Contains(body, "<main") {
+	if res, body := browserVisit(t, c, "GET", base+"/nope", false); res.StatusCode != 404 || strings.Contains(body, "<main") {
 		t.Fatalf("GET /nope as a script: %d %s", res.StatusCode, body)
 	}
-	res, body = visit(t, c, "GET", base+"/locked", true)
+	res, body = browserVisit(t, c, "GET", base+"/locked", true)
 	if res.StatusCode != 403 || !strings.Contains(body, `<main class="err"><h1>403</h1><p>Staff only</p></main>`) {
 		t.Fatalf("GET /locked: %d %s", res.StatusCode, body)
 	}
 	// a bad path parameter is the route's 404, through the 404 page; the
 	// pages still render
-	if res, body := visit(t, c, "GET", base+"/", true); res.StatusCode != 200 || !strings.Contains(body, `<p class="n">0</p>`) {
+	if res, body := browserVisit(t, c, "GET", base+"/", true); res.StatusCode != 200 || !strings.Contains(body, `<p class="n">0</p>`) {
 		t.Fatalf("GET /: %d %s", res.StatusCode, body)
 	}
 }
@@ -212,12 +212,12 @@ func TestEngineErrorPages(t *testing.T) {
 // shows nothing.
 func TestEngineFlashOverHTTP(t *testing.T) {
 	base := startFlashEngine(t)
-	c := browser(t)
-	res, _ := visit(t, c, "GET", base+"/private", true)
+	c := htmlClient(t)
+	res, _ := browserVisit(t, c, "GET", base+"/private", true)
 	if res.StatusCode != 302 || res.Header.Get("Location") != "/" {
 		t.Fatalf("GET /private: %d %v", res.StatusCode, res.Header)
 	}
-	res, body := visit(t, c, "GET", base+"/", true)
+	res, body := browserVisit(t, c, "GET", base+"/", true)
 	if res.StatusCode != 200 || !strings.Contains(body, `<ul class="msgs"><li class="warning">Sign in first</li></ul>`) {
 		t.Fatalf("GET / after the redirect: %d %s", res.StatusCode, body)
 	}
@@ -237,18 +237,18 @@ func TestEngineFlashOverHTTP(t *testing.T) {
 	if r := must(t, ws); r.Type != live.Render || !strings.Contains(r.HTML, `<li class="warning">Sign in first</li>`) {
 		t.Fatalf("join: %+v", r)
 	}
-	if _, body := visit(t, c, "GET", base+"/", true); strings.Contains(body, "<li") {
+	if _, body := browserVisit(t, c, "GET", base+"/", true); strings.Contains(body, "<li") {
 		t.Fatalf("GET / again shows the message again: %s", body)
 	}
 
-	res, _ = visit(t, c, "POST", base+"/save", true)
+	res, _ = browserVisit(t, c, "POST", base+"/save", true)
 	if res.StatusCode != 303 || res.Header.Get("Location") != "/" {
 		t.Fatalf("POST /save: %d %v", res.StatusCode, res.Header)
 	}
-	if _, body := visit(t, c, "GET", base+"/", true); !strings.Contains(body, `<li class="success">Posted</li>`) {
+	if _, body := browserVisit(t, c, "GET", base+"/", true); !strings.Contains(body, `<li class="success">Posted</li>`) {
 		t.Fatalf("GET / after the post: %s", body)
 	}
-	if _, body := visit(t, c, "GET", base+"/", true); strings.Contains(body, "<li") {
+	if _, body := browserVisit(t, c, "GET", base+"/", true); strings.Contains(body, "<li") {
 		t.Fatalf("the post's message shown twice: %s", body)
 	}
 }

@@ -33,6 +33,7 @@ func run(args []string) int {
 	fs.StringVar(&cfg.Manifest, "manifest", "", "the `path` of the host's component manifest; without it, ready's params carry it")
 	fs.StringVar(&cfg.Addr, "addr", "", "the `address` to serve on (default \":\" + $PORT, else \":8080\")")
 	fs.BoolVar(&cfg.Dev, "dev", false, "development: internal errors in responses, the host's err frames logged")
+	fs.BoolVar(&cfg.SecureCookie, "secure-cookie", false, "the visitor's session cookie is Secure on every response, not only HTTPS ones (TLS ending at a proxy)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
