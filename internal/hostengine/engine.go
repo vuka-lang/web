@@ -657,6 +657,8 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		base = append(base, csshook.File(m.CSS).(web.Option))
 	}
 	app := web.New(append(base, opts...)...)
+	// presence diffs ride the app's broadcasts, and so its relay
+	ha.Publish = app.Broadcast
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
