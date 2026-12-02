@@ -29,6 +29,9 @@ type Caps struct {
 	// routes' chains. The engine takes a manifest's layouts whatever the
 	// caps; the cap tells a host whether the engine knows them.
 	Layouts bool
+	// Bind ("bind"): the host answers the change call, which a manifest
+	// whose components declare on_change needs (bind.go).
+	Bind bool
 }
 
 // The caps' names in ready's "caps".
@@ -56,6 +59,8 @@ func ParseCaps(names []string) Caps {
 			c.Guards = true
 		case CapLayouts:
 			c.Layouts = true
+		case CapBind:
+			c.Bind = true
 		}
 	}
 	return c
@@ -78,6 +83,9 @@ func (c Caps) List() []string {
 	}
 	if c.Layouts {
 		out = append(out, CapLayouts)
+	}
+	if c.Bind {
+		out = append(out, CapBind)
 	}
 	return out
 }
@@ -197,6 +205,10 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return gb.Guard(ctx, req)
+		case "change":
+			if r, ok, err := serveChange(ctx, b, params); ok { // bind.go
+				return r, err
+			}
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {
