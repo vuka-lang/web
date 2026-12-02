@@ -656,6 +656,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	if m.CSS != "" {
 		base = append(base, csshook.File(m.CSS).(web.Option))
 	}
+	base = append(base, hostOptions(ha, m.Name)...)
 	app := web.New(append(base, opts...)...)
 	// presence diffs ride the app's broadcasts, and so its relay
 	ha.Publish = app.Broadcast

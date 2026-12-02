@@ -42,6 +42,14 @@ type Caps struct {
 	// Uploads ("uploads"): the host reads its upload fields' files with
 	// the read_upload call, which a manifest declaring upload fields needs.
 	Uploads bool
+	// Errors ("errors"): the host's manifest may declare error pages. The
+	// engine takes them whatever the caps; the cap tells a host whether
+	// the engine knows them.
+	Errors bool
+	// Flash ("flash"): results of event, info, update, guard and request
+	// may carry flash messages, which the engine shows as a Go page's
+	// web.Flash; the cap tells a host whether the engine knows them.
+	Flash bool
 }
 
 // The caps' names in ready's "caps".
@@ -54,6 +62,8 @@ const (
 	CapStreams     = "streams"
 	CapPresence    = "presence"
 	CapUploads     = "uploads"
+	CapErrors      = "errors"
+	CapFlash       = "flash"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -78,6 +88,10 @@ func ParseCaps(names []string) Caps {
 			c.Presence = true
 		case CapUploads:
 			c.Uploads = true
+		case CapErrors:
+			c.Errors = true
+		case CapFlash:
+			c.Flash = true
 		}
 	}
 	return c
@@ -109,6 +123,12 @@ func (c Caps) List() []string {
 	}
 	if c.Uploads {
 		out = append(out, CapUploads)
+	}
+	if c.Errors {
+		out = append(out, CapErrors)
+	}
+	if c.Flash {
+		out = append(out, CapFlash)
 	}
 	return out
 }
