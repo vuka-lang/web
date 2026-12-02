@@ -90,6 +90,7 @@ type Processor struct {
 	browser  bool
 	personal bool
 	gated    bool
+	dyn      *dynVar // VarFunc's
 }
 
 func wrap(p any) Processor {
@@ -205,7 +206,7 @@ func (a *App) compileVars() []error {
 			errs = append(errs, err)
 			continue
 		}
-		if prev, dup := set.byType[p.typ]; dup {
+		if prev, dup := set.byType[p.typ]; dup && w.dyn == nil {
 			errs = append(errs, diag.New("E0421", "context processors %s and %s both return %s", prev.name, p.name, p.typ).
 				At(whereSpan(p.where)).WithRelated(withLabel(whereSpan(prev.where), "listed here first")).
 				WithHelp("list each processor once; give each its own result type"))
@@ -226,7 +227,9 @@ func (a *App) compileVars() []error {
 		for _, f := range p.fields {
 			set.byName[f.name] = f
 		}
-		set.byType[p.typ] = p
+		if w.dyn == nil {
+			set.byType[p.typ] = p
+		}
 		set.procs = append(set.procs, p)
 	}
 	if len(errs) > 0 {
@@ -243,6 +246,9 @@ func (a *App) compileVars() []error {
 }
 
 func (a *App) compileProc(w Processor, i int) (*varProc, error) {
+	if w.dyn != nil {
+		return compileDyn(a, w)
+	}
 	v := reflect.ValueOf(w.fn)
 	what := fmt.Sprintf("ContextProcessors' %s processor", ordinal(i+1))
 	if !v.IsValid() || v.Kind() != reflect.Func {

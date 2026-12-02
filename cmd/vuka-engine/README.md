@@ -38,7 +38,7 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
    those the host declared (see [Caps](#caps)). A manifest that doesn't decode, or an address it
    can't bind, is an `err` reply (`ready_failed`) and exit status 1.
 4. While serving, the engine calls the host's `mount`, `event`, `info`,
-   `update` and `guard` (with their caps) and `unmount` (`unmount` without
+   `update`, `guard` and `context` (with their caps) and `unmount` (`unmount` without
    waiting for its reply), and the host
    may send `publish` (`{"topic", "data"}`: a broadcast, delivered as
    `info` to every instance subscribed to the topic, which then
@@ -98,6 +98,19 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   chains (`"layouts": ["site", "admin"]`, outermost first), rendering a
   page in its chain. The engine takes layouts whatever the caps; the cap
   in its reply tells the host it knows them.
+- `"context"`: the host answers `context`
+  (`{"name", "visitor", "url", "params"}` → `{"values": {…}}`), the values
+  of a template variable its manifest declares (`"context": [{"name",
+  "fields", "personal"}]`), which every page, layout and template reads by
+  name (`{site.title}`). The engine calls it when a render first reads the
+  variable, once per request or live event, and keeps the value out of the
+  page's state; on a live page the value holds until the page's URL
+  changes or a result of `event`, `info` or `update` names the variable in
+  `"refresh"`. A page reading a `personal` variable never shares a
+  broadcast render. A manifest declaring variables without the cap is a
+  `ready_failed`. The built-ins `request` (`path`, `query`, `params`),
+  `csrfToken` and `page` (`title`, `component`, `route`) need no host call
+  and no cap; a route's optional `"title"` is its page's.
 
 ```json
 → {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
