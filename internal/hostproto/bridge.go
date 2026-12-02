@@ -39,6 +39,9 @@ type Caps struct {
 	// (vuka-lang/ui#152); as for streams, the cap tells a host the engine
 	// knows them.
 	Presence bool
+	// Uploads ("uploads"): the host reads its upload fields' files with
+	// the read_upload call, which a manifest declaring upload fields needs.
+	Uploads bool
 }
 
 // The caps' names in ready's "caps".
@@ -50,6 +53,7 @@ const (
 	CapLayouts     = "layouts"
 	CapStreams     = "streams"
 	CapPresence    = "presence"
+	CapUploads     = "uploads"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -72,6 +76,8 @@ func ParseCaps(names []string) Caps {
 			c.Streams = true
 		case CapPresence:
 			c.Presence = true
+		case CapUploads:
+			c.Uploads = true
 		}
 	}
 	return c
@@ -100,6 +106,9 @@ func (c Caps) List() []string {
 	}
 	if c.Presence {
 		out = append(out, CapPresence)
+	}
+	if c.Uploads {
+		out = append(out, CapUploads)
 	}
 	return out
 }

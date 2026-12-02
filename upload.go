@@ -45,6 +45,10 @@ type uploadRefusal struct {
 
 func (a *App) serveUpload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if a.hostUploads != nil {
+		a.hostUploads.ServeHTTP(w, r)
+		return
+	}
 	name, err := url.QueryUnescape(r.Header.Get(UploadNameHeader))
 	if err != nil {
 		name = ""
