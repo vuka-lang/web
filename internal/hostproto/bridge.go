@@ -66,6 +66,10 @@ type Caps struct {
 	// Bind ("bind"): the host answers the change call, which a manifest
 	// whose components declare on_change needs (bind.go).
 	Bind bool
+	// Kit ("kit"): the host's templates may render the ui kit (kit
+	// nodes). The engine takes them whatever the caps; the cap tells a
+	// host whether the engine knows them.
+	Kit bool
 }
 
 // The caps' names in ready's "caps".
@@ -83,6 +87,7 @@ const (
 	CapSession     = "session"
 	CapConfig      = "config"
 	CapContext     = "context"
+	CapKit         = "kit"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -119,6 +124,8 @@ func ParseCaps(names []string) Caps {
 			c.Context = true
 		case CapBind:
 			c.Bind = true
+		case CapKit:
+			c.Kit = true
 		}
 	}
 	return c
@@ -168,6 +175,9 @@ func (c Caps) List() []string {
 	}
 	if c.Bind {
 		out = append(out, CapBind)
+	}
+	if c.Kit {
+		out = append(out, CapKit)
 	}
 	return out
 }

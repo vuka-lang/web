@@ -710,6 +710,10 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m.Name)...)
 	app := web.New(append(base, opts...)...)
+	var head []ui.Node
+	if m.UsesKit() {
+		head = append(head, serveKitStyles(app))
+	}
 	// presence diffs ride the app's broadcasts, and so its relay
 	ha.Publish = app.Broadcast
 	for _, r := range m.Routes {
@@ -725,7 +729,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(title, tag), nil
+			return document(title, tag, head...), nil
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
@@ -748,11 +752,12 @@ func muxPattern(p string) string {
 	return p
 }
 
-func document(title string, page ui.Node) ui.Node {
+func document(title string, page ui.Node, head ...ui.Node) ui.Node {
+	kids := []ui.Node{ui.El("meta", []ui.Attr{{Name: "charset", Value: "utf-8"}}),
+		ui.El("meta", []ui.Attr{{Name: "name", Value: "viewport"}, {Name: "content", Value: "width=device-width, initial-scale=1"}}),
+		ui.El("title", nil, ui.Text(title))}
 	return ui.El("html", nil,
-		ui.El("head", nil, ui.El("meta", []ui.Attr{{Name: "charset", Value: "utf-8"}}),
-			ui.El("meta", []ui.Attr{{Name: "name", Value: "viewport"}, {Name: "content", Value: "width=device-width, initial-scale=1"}}),
-			ui.El("title", nil, ui.Text(title))),
+		ui.El("head", nil, append(kids, head...)...),
 		ui.El("body", nil, page))
 }
 
