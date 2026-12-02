@@ -29,6 +29,47 @@ type Caps struct {
 	// routes' chains. The engine takes a manifest's layouts whatever the
 	// caps; the cap tells a host whether the engine knows them.
 	Layouts bool
+	// Streams ("streams"): the manifest may declare stream fields, and
+	// results may carry their operations (vuka-lang/ui#151). The engine
+	// takes them whatever the caps; the cap tells a host the engine knows
+	// them.
+	Streams bool
+	// Presence ("presence"): the manifest may declare presence lists,
+	// results may track and untrack, and info may carry a presence diff
+	// (vuka-lang/ui#152); as for streams, the cap tells a host the engine
+	// knows them.
+	Presence bool
+	// Uploads ("uploads"): the host reads its upload fields' files with
+	// the read_upload call, which a manifest declaring upload fields needs.
+	Uploads bool
+	// Errors ("errors"): the host's manifest may declare error pages. The
+	// engine takes them whatever the caps; the cap tells a host whether
+	// the engine knows them.
+	Errors bool
+	// Flash ("flash"): results of event, info, update, guard and request
+	// may carry flash messages, which the engine shows as a Go page's
+	// web.Flash; the cap tells a host whether the engine knows them.
+	Flash bool
+	// Session ("session"): calls carry the visitor (their "visitor"
+	// param), and results of mount, event, update and request may write
+	// the visitor's session (their "session"). Without, the engine sets
+	// no session cookie.
+	Session bool
+	// Config ("config"): ready's reply carries the app's configuration,
+	// its manifest's config sections resolved, and the host may call
+	// config for one key (vuka-lang/python#34).
+	Config bool
+	// Context ("context"): the host answers the context call — its
+	// manifest's template variables — which a manifest declaring any
+	// needs. The engine's built-in variables need no host and no cap.
+	Context bool
+	// Bind ("bind"): the host answers the change call, which a manifest
+	// whose components declare on_change needs (bind.go).
+	Bind bool
+	// Kit ("kit"): the host's templates may render the ui kit (kit
+	// nodes). The engine takes them whatever the caps; the cap tells a
+	// host whether the engine knows them.
+	Kit bool
 	// Push ("push"): results of event, info and update may carry pushes
 	// — navigate, patch, js, events — and an event's a result
 	// (host.Pushes), which the engine runs in the browser once the reply
@@ -43,6 +84,15 @@ const (
 	CapEndpoints   = "endpoints"
 	CapGuards      = "guards"
 	CapLayouts     = "layouts"
+	CapStreams     = "streams"
+	CapPresence    = "presence"
+	CapUploads     = "uploads"
+	CapErrors      = "errors"
+	CapFlash       = "flash"
+	CapSession     = "session"
+	CapConfig      = "config"
+	CapContext     = "context"
+	CapKit         = "kit"
 	CapPush        = "push"
 )
 
@@ -62,6 +112,26 @@ func ParseCaps(names []string) Caps {
 			c.Guards = true
 		case CapLayouts:
 			c.Layouts = true
+		case CapStreams:
+			c.Streams = true
+		case CapPresence:
+			c.Presence = true
+		case CapUploads:
+			c.Uploads = true
+		case CapErrors:
+			c.Errors = true
+		case CapFlash:
+			c.Flash = true
+		case CapSession:
+			c.Session = true
+		case CapConfig:
+			c.Config = true
+		case CapContext:
+			c.Context = true
+		case CapBind:
+			c.Bind = true
+		case CapKit:
+			c.Kit = true
 		case CapPush:
 			c.Push = true
 		}
@@ -87,6 +157,36 @@ func (c Caps) List() []string {
 	if c.Layouts {
 		out = append(out, CapLayouts)
 	}
+	if c.Streams {
+		out = append(out, CapStreams)
+	}
+	if c.Presence {
+		out = append(out, CapPresence)
+	}
+	if c.Uploads {
+		out = append(out, CapUploads)
+	}
+	if c.Errors {
+		out = append(out, CapErrors)
+	}
+	if c.Flash {
+		out = append(out, CapFlash)
+	}
+	if c.Session {
+		out = append(out, CapSession)
+	}
+	if c.Config {
+		out = append(out, CapConfig)
+	}
+	if c.Context {
+		out = append(out, CapContext)
+	}
+	if c.Bind {
+		out = append(out, CapBind)
+	}
+	if c.Kit {
+		out = append(out, CapKit)
+	}
 	if c.Push {
 		out = append(out, CapPush)
 	}
@@ -107,8 +207,9 @@ type Bridge struct {
 }
 
 var (
-	_ host.UpdateBridge = Bridge{}
-	_ host.GuardBridge  = Bridge{}
+	_ host.UpdateBridge  = Bridge{}
+	_ host.GuardBridge   = Bridge{}
+	_ host.ContextBridge = Bridge{}
 )
 
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
@@ -149,6 +250,14 @@ func (b Bridge) Guard(ctx context.Context, req host.GuardRequest) (host.GuardRes
 	return res, err
 }
 
+// Context asks the host for a template variable's values: the context
+// call, waiting for its reply.
+func (b Bridge) Context(ctx context.Context, req host.ContextRequest) (host.ContextResult, error) {
+	var res host.ContextResult
+	err := b.C.Call(ctx, "context", req, &res)
+	return res, err
+}
+
 // Unmount sends unmount without waiting (Conn.NotifyAsync) and returns
 // at once.
 func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
@@ -158,7 +267,7 @@ func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
 
 // Serve is the host's side of b's calls: a Handler answering mount,
 // event, info and unmount by calling b, update when b is a
-// host.UpdateBridge, and guard when it is a host.GuardBridge — what a host written in Go (tests, an in-process
+// host.UpdateBridge, guard when it is a host.GuardBridge, and context when it is a host.ContextBridge — what a host written in Go (tests, an in-process
 // host) serves over a Conn.
 func Serve(b host.HostBridge) Handler {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -211,6 +320,20 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return gb.Guard(ctx, req)
+		case "context":
+			cb, ok := b.(host.ContextBridge)
+			if !ok {
+				break
+			}
+			var req host.ContextRequest
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return cb.Context(ctx, req)
+		case "change":
+			if r, ok, err := serveChange(ctx, b, params); ok { // bind.go
+				return r, err
+			}
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

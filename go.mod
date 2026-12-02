@@ -5,8 +5,8 @@ go 1.27
 require (
 	github.com/andybalholm/brotli v1.2.7
 	github.com/coder/websocket v1.8.15
-	github.com/vuka-lang/ui/v2 v2.26.1-0.20261202212122-b2b28f28e9de
-	github.com/vuka-lang/vuka/v2 v2.26.0
+	github.com/vuka-lang/ui/v2 v2.26.1-0.20261202234254-7e11d45b7822
+	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202234201-110f97dcf2d0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/text v0.43.0
 )

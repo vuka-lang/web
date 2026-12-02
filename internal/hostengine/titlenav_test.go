@@ -178,14 +178,16 @@ func TestEnginePushes(t *testing.T) {
 	if m["error"] != nil || !strings.Contains(js(m["js"]), `[["navigate",{"href":"/notes/7"}]]`) {
 		t.Fatalf("Save: %s", js(m))
 	}
+	// a URL a script mustn't load: the move dropped, as a Go handler's
+	// redirect to one is; the call goes on, its state taken
 	m = event(3, "Bad")
-	if m["error"] == nil || m["js"] != nil {
+	if m["error"] != nil || m["js"] != nil {
 		t.Fatalf("Bad: %s", js(m))
 	}
 	if m = event(4, "Ping"); !strings.Contains(js(m["js"]), `["dispatch",{"bubbles":true,"detail":{"id":7},"event":"saved"}]`) {
 		t.Fatalf("Ping: %s", js(m))
 	}
-	if evs := h.CallsOf("event"); js(evs[2].State) != `{"saved":1}` { // Bad's state was dropped
+	if evs := h.CallsOf("event"); js(evs[2].State) != `{"saved":2}` { // Bad's state was taken
 		t.Fatalf("the state Ping was given: %s", js(evs[2].State))
 	}
 	if m = event(5, "Calc"); js(m["result"]) != `{"value":"42"}` {
@@ -220,11 +222,11 @@ func TestEnginePushesBrowser(t *testing.T) {
 	p.Click(".calc")
 	p.WaitText("#out", "42")
 	p.WaitText(".saved", "2")
-	// a URL a script mustn't load: refused, the page staying; the ping
-	// after it is answered after it
+	// a URL a script mustn't load: the move dropped, the page staying; the
+	// ping after it is answered after it
 	p.Click(".bad")
 	p.Click(".ping")
-	p.WaitText(".saved", "3")
+	p.WaitText(".saved", "4")
 	var path string
 	p.Eval(`location.pathname`, &path)
 	if path != "/notes" {
