@@ -56,6 +56,9 @@ func contextProcessors(m *host.Manifest, ha *host.App, b host.HostBridge) []any 
 	}
 	for _, v := range m.Context {
 		procs = append(procs, web.VarFunc(v.Name, func(ctx context.Context) (any, error) {
+			if v.Personal {
+				visitorInput(ctx)
+			}
 			u := pageURL(ctx)
 			_, params, _ := ha.RouteOf(u.Path)
 			if params == nil {
@@ -69,6 +72,18 @@ func contextProcessors(m *host.Manifest, ha *host.App, b host.HostBridge) []any 
 		}))
 	}
 	return procs
+}
+
+// visitorInput records the visitor (the "session" cap's, visitor.go) as
+// an input of the processor ctx runs: a personal variable is the
+// visitor's own, so a session's cycle runs it again.
+func visitorInput(ctx context.Context) {
+	web.RecordInput(ctx, web.Input{Key: "visitor", Personal: true, Now: func(ctx context.Context) string {
+		if vc := visitorOf(ctx); vc != nil {
+			return vc.current()
+		}
+		return ""
+	}})
 }
 
 // pageURL is the URL of the page ctx renders, recorded as an input of
