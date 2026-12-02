@@ -51,7 +51,7 @@ func contextProcessors(m *host.Manifest, ha *host.App, b host.HostBridge) []any 
 			if !ok {
 				return map[string]any{"title": m.Name, "component": nil, "route": nil}, nil
 			}
-			return map[string]any{"title": titleOf(m, r), "component": r.Component, "route": r.Path}, nil
+			return map[string]any{"title": pageTitle(ctx, m, ha.Component(r.Component), r), "component": r.Component, "route": r.Path}, nil
 		}),
 	}
 	for _, v := range m.Context {

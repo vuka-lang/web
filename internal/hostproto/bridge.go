@@ -70,6 +70,11 @@ type Caps struct {
 	// nodes). The engine takes them whatever the caps; the cap tells a
 	// host whether the engine knows them.
 	Kit bool
+	// Push ("push"): results of event, info and update may carry pushes
+	// — navigate, patch, js, events — and an event's a result
+	// (host.Pushes), which the engine runs in the browser once the reply
+	// is applied.
+	Push bool
 }
 
 // The caps' names in ready's "caps".
@@ -88,6 +93,7 @@ const (
 	CapConfig      = "config"
 	CapContext     = "context"
 	CapKit         = "kit"
+	CapPush        = "push"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -126,6 +132,8 @@ func ParseCaps(names []string) Caps {
 			c.Bind = true
 		case CapKit:
 			c.Kit = true
+		case CapPush:
+			c.Push = true
 		}
 	}
 	return c
@@ -179,6 +187,9 @@ func (c Caps) List() []string {
 	if c.Kit {
 		out = append(out, CapKit)
 	}
+	if c.Push {
+		out = append(out, CapPush)
+	}
 	return out
 }
 
@@ -224,6 +235,9 @@ func (b Bridge) state(ctx context.Context, method string, req any) (host.StateRe
 	err := b.C.Call(ctx, method, req, &res)
 	if !b.Caps.Resubscribe {
 		res.Subscribe = nil
+	}
+	if !b.Caps.Push {
+		res.Pushes = host.Pushes{}
 	}
 	return res, err
 }

@@ -84,7 +84,7 @@ func goKitServer(t *testing.T) string {
 	t.Helper()
 	app := web.New(web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons())
 	app.Get("/", func(ctx context.Context) (ui.Node, error) {
-		return document("kit", &ui.ComponentNode{Site: "kit", Props: kitpage.New(), Routed: true}), nil
+		return document(&host.Manifest{}, "kit", &ui.ComponentNode{Site: "kit", Props: kitpage.New(), Routed: true}), nil
 	})
 	if err := app.Build(); err != nil {
 		t.Fatal(err)

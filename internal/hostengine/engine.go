@@ -708,7 +708,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		base = append(base, islandhook.Dir(m.Islands.Dir, m.PlacedIslands()).(web.Option))
 	}
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
-	base = append(base, hostOptions(ha, m.Name)...)
+	base = append(base, hostOptions(ha, m)...)
 	app := web.New(append(base, opts...)...)
 	var head []ui.Node
 	if m.UsesKit() {
@@ -719,7 +719,6 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
-		title := titleOf(m, r)
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
 			if err := guardPage(ctx, ha, r.Path); err != nil {
 				return nil, err
@@ -729,7 +728,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(title, tag, head...), nil
+			return document(m, pageTitle(ctx, m, c, r), tag, head...), nil
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
@@ -752,13 +751,22 @@ func muxPattern(p string) string {
 	return p
 }
 
-func document(title string, page ui.Node, head ...ui.Node) ui.Node {
-	kids := []ui.Node{ui.El("meta", []ui.Attr{{Name: "charset", Value: "utf-8"}}),
+// document is the page's document (title.go): the manifest's lang on
+// <html>, its head after the engine's <meta> tags, the page's <title>
+// and extra (the kit's stylesheet).
+func document(m *host.Manifest, title string, page ui.Node, extra ...ui.Node) ui.Node {
+	head := []ui.Node{ui.El("meta", []ui.Attr{{Name: "charset", Value: "utf-8"}}),
 		ui.El("meta", []ui.Attr{{Name: "name", Value: "viewport"}, {Name: "content", Value: "width=device-width, initial-scale=1"}}),
 		ui.El("title", nil, ui.Text(title))}
-	return ui.El("html", nil,
-		ui.El("head", nil, append(kids, head...)...),
-		ui.El("body", nil, page))
+	head = append(head, extra...)
+	if h := m.HeadNode(); h != nil {
+		head = append(head, h)
+	}
+	var attrs []ui.Attr
+	if m.Lang != "" {
+		attrs = []ui.Attr{{Name: "lang", Value: m.Lang}}
+	}
+	return ui.El("html", attrs, ui.El("head", nil, head...), ui.El("body", nil, page))
 }
 
 // v0 is a bridge as protocol v0 has it, whatever the one inside takes:

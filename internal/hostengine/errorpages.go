@@ -20,7 +20,7 @@ import (
 
 // hostOptions are the web options every host app has: its error pages
 // and its messages.
-func hostOptions(ha *host.App, title string) []web.Option {
+func hostOptions(ha *host.App, m *host.Manifest) []web.Option {
 	return []web.Option{
 		web.ContextProcessors(web.MessagesContext),
 		web.ErrorPages(func(_ *http.Request, e *web.Error) ui.Node {
@@ -28,7 +28,7 @@ func hostOptions(ha *host.App, title string) []web.Option {
 			if !ok {
 				return nil
 			}
-			return document(fmt.Sprintf("%d %s", e.Status, http.StatusText(e.Status)), ui.RawHTML(page))
+			return document(m, fmt.Sprintf("%d %s", e.Status, http.StatusText(e.Status)), ui.RawHTML(page))
 		}),
 	}
 }
