@@ -39,6 +39,10 @@ type Config struct {
 	Manifest string // the manifest's file (--manifest); "" takes ready's
 	Addr     string // where to serve (--addr); "" is ":" + $PORT, else ":8080"
 	Dev      bool   // development (--dev): err frames logged, errors in responses
+	// SecureCookie sets the visitor's session cookie's Secure flag on
+	// every response, not only on HTTPS requests (--secure-cookie): for
+	// TLS ending at a proxy that doesn't say so, as auth.Config has it.
+	SecureCookie bool
 
 	Log *log.Logger // nil: stderr
 
@@ -540,6 +544,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	}
 	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
+	var opts []web.Option
+	if caps.Session { // visitor.go
+		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie}
+		bridge, opts = visitorBridge{bridge, v}, v.options()
+	}
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
 	}
@@ -547,7 +556,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		bridge = v0{bridge}
 	}
 	e.name = m.Name
-	app, err := NewApp(m, bridge)
+	app, err := NewApp(m, bridge, opts...)
 	if err != nil {
 		return nil, nil, err
 	}

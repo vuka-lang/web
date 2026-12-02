@@ -29,6 +29,11 @@ type Caps struct {
 	// routes' chains. The engine takes a manifest's layouts whatever the
 	// caps; the cap tells a host whether the engine knows them.
 	Layouts bool
+	// Session ("session"): calls carry the visitor (their "visitor"
+	// param), and results of mount, event, update and request may write
+	// the visitor's session (their "session"). Without, the engine sets
+	// no session cookie.
+	Session bool
 }
 
 // The caps' names in ready's "caps".
@@ -38,6 +43,7 @@ const (
 	CapEndpoints   = "endpoints"
 	CapGuards      = "guards"
 	CapLayouts     = "layouts"
+	CapSession     = "session"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -56,6 +62,8 @@ func ParseCaps(names []string) Caps {
 			c.Guards = true
 		case CapLayouts:
 			c.Layouts = true
+		case CapSession:
+			c.Session = true
 		}
 	}
 	return c
@@ -78,6 +86,9 @@ func (c Caps) List() []string {
 	}
 	if c.Layouts {
 		out = append(out, CapLayouts)
+	}
+	if c.Session {
+		out = append(out, CapSession)
 	}
 	return out
 }
