@@ -59,6 +59,10 @@ type Caps struct {
 	// its manifest's config sections resolved, and the host may call
 	// config for one key (vuka-lang/python#34).
 	Config bool
+	// Context ("context"): the host answers the context call — its
+	// manifest's template variables — which a manifest declaring any
+	// needs. The engine's built-in variables need no host and no cap.
+	Context bool
 }
 
 // The caps' names in ready's "caps".
@@ -75,6 +79,7 @@ const (
 	CapFlash       = "flash"
 	CapSession     = "session"
 	CapConfig      = "config"
+	CapContext     = "context"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -107,6 +112,8 @@ func ParseCaps(names []string) Caps {
 			c.Session = true
 		case CapConfig:
 			c.Config = true
+		case CapContext:
+			c.Context = true
 		}
 	}
 	return c
@@ -151,6 +158,9 @@ func (c Caps) List() []string {
 	if c.Config {
 		out = append(out, CapConfig)
 	}
+	if c.Context {
+		out = append(out, CapContext)
+	}
 	return out
 }
 
@@ -168,8 +178,9 @@ type Bridge struct {
 }
 
 var (
-	_ host.UpdateBridge = Bridge{}
-	_ host.GuardBridge  = Bridge{}
+	_ host.UpdateBridge  = Bridge{}
+	_ host.GuardBridge   = Bridge{}
+	_ host.ContextBridge = Bridge{}
 )
 
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
@@ -207,6 +218,14 @@ func (b Bridge) Guard(ctx context.Context, req host.GuardRequest) (host.GuardRes
 	return res, err
 }
 
+// Context asks the host for a template variable's values: the context
+// call, waiting for its reply.
+func (b Bridge) Context(ctx context.Context, req host.ContextRequest) (host.ContextResult, error) {
+	var res host.ContextResult
+	err := b.C.Call(ctx, "context", req, &res)
+	return res, err
+}
+
 // Unmount sends unmount without waiting (Conn.NotifyAsync) and returns
 // at once.
 func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
@@ -216,7 +235,7 @@ func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
 
 // Serve is the host's side of b's calls: a Handler answering mount,
 // event, info and unmount by calling b, update when b is a
-// host.UpdateBridge, and guard when it is a host.GuardBridge — what a host written in Go (tests, an in-process
+// host.UpdateBridge, guard when it is a host.GuardBridge, and context when it is a host.ContextBridge — what a host written in Go (tests, an in-process
 // host) serves over a Conn.
 func Serve(b host.HostBridge) Handler {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -269,6 +288,16 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return gb.Guard(ctx, req)
+		case "context":
+			cb, ok := b.(host.ContextBridge)
+			if !ok {
+				break
+			}
+			var req host.ContextRequest
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return cb.Context(ctx, req)
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

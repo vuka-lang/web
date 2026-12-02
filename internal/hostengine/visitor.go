@@ -346,6 +346,13 @@ func (b visitorBridge) wrote(ctx context.Context, res host.StateResult, err erro
 	return res, err
 }
 
+// Context gives a context call the visitor, whose personal values the
+// host computes from it (context.go records it as their input).
+func (b visitorBridge) Context(ctx context.Context, req host.ContextRequest) (host.ContextResult, error) {
+	req.Visitor = b.v.visitor(ctx)
+	return contextCall(ctx, b.HostBridge, req)
+}
+
 func (b visitorBridge) Guard(ctx context.Context, req host.GuardRequest) (host.GuardResult, error) {
 	req.Visitor = b.v.visitor(ctx)
 	return guard(ctx, b.HostBridge, req)

@@ -570,6 +570,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if r, ok := guardedRoute(m); ok && !caps.Guards {
 		return nil, nil, fmt.Errorf("the manifest's route %s names guards, and the host didn't declare the %q cap: a host answering the guard call lists it in ready's caps", r, hostproto.CapGuards)
 	}
+	if !caps.Context {
+		if err := declaresContext(m); err != nil {
+			return nil, nil, err
+		}
+	}
 	if f, ok := uploadField(m); ok && !caps.Uploads {
 		return nil, nil, fmt.Errorf("the manifest's %s is an upload field, and the host didn't declare the %q cap: a host reading its files with read_upload lists it in ready's caps", f, hostproto.CapUploads)
 	}
@@ -694,6 +699,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	if m.CSS != "" {
 		base = append(base, csshook.File(m.CSS).(web.Option))
 	}
+	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m.Name)...)
 	app := web.New(append(base, opts...)...)
 	// presence diffs ride the app's broadcasts, and so its relay
@@ -701,7 +707,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
-		title := m.Name
+		title := titleOf(m, r)
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
 			if err := guardPage(ctx, ha, r.Path); err != nil {
 				return nil, err
