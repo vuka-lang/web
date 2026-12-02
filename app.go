@@ -124,6 +124,7 @@ type App struct {
 	personalPkgs []string
 	vars         *varSet // nil: no context processors
 	joinMessages msgStash
+	errorPages   func(*http.Request, *Error) ui.Node // ErrorPages'
 
 	once    sync.Once
 	handler http.Handler
@@ -555,6 +556,7 @@ func (a *App) build() (http.Handler, error) {
 		}
 		h = newSlashes(h, served, targets)
 	}
+	h = a.notFoundPages(h)
 	h = a.pickParts(h) // inside the app's middleware, which says who the visitor is
 	h = a.csrfProtect(h)
 	for i := len(a.mw) - 1; i >= 0; i-- {

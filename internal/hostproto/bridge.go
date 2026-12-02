@@ -29,6 +29,14 @@ type Caps struct {
 	// routes' chains. The engine takes a manifest's layouts whatever the
 	// caps; the cap tells a host whether the engine knows them.
 	Layouts bool
+	// Errors ("errors"): the host's manifest may declare error pages. The
+	// engine takes them whatever the caps; the cap tells a host whether
+	// the engine knows them.
+	Errors bool
+	// Flash ("flash"): results of event, info, update, guard and request
+	// may carry flash messages, which the engine shows as a Go page's
+	// web.Flash; the cap tells a host whether the engine knows them.
+	Flash bool
 }
 
 // The caps' names in ready's "caps".
@@ -38,6 +46,8 @@ const (
 	CapEndpoints   = "endpoints"
 	CapGuards      = "guards"
 	CapLayouts     = "layouts"
+	CapErrors      = "errors"
+	CapFlash       = "flash"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -56,6 +66,10 @@ func ParseCaps(names []string) Caps {
 			c.Guards = true
 		case CapLayouts:
 			c.Layouts = true
+		case CapErrors:
+			c.Errors = true
+		case CapFlash:
+			c.Flash = true
 		}
 	}
 	return c
@@ -78,6 +92,12 @@ func (c Caps) List() []string {
 	}
 	if c.Layouts {
 		out = append(out, CapLayouts)
+	}
+	if c.Errors {
+		out = append(out, CapErrors)
+	}
+	if c.Flash {
+		out = append(out, CapFlash)
 	}
 	return out
 }
