@@ -58,6 +58,7 @@ type App struct {
 	csrfBypass     []string     // CSRFBypass's patterns
 	formStore      ui.FormStore // FormStore's; nil: ui's, in memory
 	fileStore      ui.FileStore // FileStore's; nil: ui's, a directory of this machine
+	hostUploads    http.Handler // a host engine's upload route (internal/uploadhook); nil: ui.File's
 	sessionCookies []string     // SessionCookies'
 	cors           []*corsRule  // CORS's
 	tokenOnly      []string     // TokenOnly's prefixes
