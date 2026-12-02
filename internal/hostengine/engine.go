@@ -272,6 +272,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err != nil {
 		return nil, nil, err
 	}
+	if r, ok := guardedRoute(m); ok && !caps.Guards {
+		return nil, nil, fmt.Errorf("the manifest's route %s names guards, and the host didn't declare the %q cap: a host answering the guard call lists it in ready's caps", r, hostproto.CapGuards)
+	}
 	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]bool{}}
 	var bridge host.HostBridge = e.mounted
 	if e.cfg.Dev {
@@ -348,7 +351,10 @@ func sameJSON(a, b []byte) (bool, error) {
 
 // NewApp is the web app serving m's routes, its components bridged by b:
 // each route a GET page whose render is the route's component, routed,
-// in a bare HTML document — served, joined and broadcast to as any page.
+// in its layouts (the route's chain) in a bare HTML document — served,
+// joined and broadcast to as any page. A route's guards run before its
+// page renders, on its request, its join and each navigation to it, as
+// a Go page's GuardOf does (guardPage).
 // When b takes update (host.UpdateBridge) a page's tag takes a patch
 // (host.URLPatch): a navigation to another URL of its route keeps the
 // instance and updates it; otherwise every navigation mounts afresh.
@@ -363,13 +369,16 @@ func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
 		title := m.Name
-		app.Get(muxPattern(r.Path), func(ctx context.Context) ui.Node {
-			tag := &ui.ComponentNode{Site: site, Props: host.New(c, b), Routed: true}
+		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
+			if err := guardPage(ctx, ha, r.Path); err != nil {
+				return nil, err
+			}
+			tag := &ui.ComponentNode{Site: site, Props: ha.Tag(r.Path), Routed: true}
 			if u := ui.PageURL(ctx); updates && u != nil {
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(title, tag)
+			return document(title, tag), nil
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
@@ -398,7 +407,7 @@ func document(title string, page ui.Node) ui.Node {
 }
 
 // v0 is a bridge as protocol v0 has it, whatever the one inside takes:
-// no update.
+// no update. It answers guard as the one inside does (guards.go).
 type v0 struct{ host.HostBridge }
 
 // update is b's update call: b must be an UpdateBridge, as the bridges
