@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,7 +39,8 @@ type devSocket struct {
 	channels []devChannel
 	stop     chan struct{}
 	once     sync.Once
-	servers  sync.Map // *http.Server → struct{}: those told to end the connections on Shutdown
+	servers  sync.Map     // *http.Server → struct{}: those told to end the connections on Shutdown
+	conns    atomic.Int64 // the connections open: what a stop's deadline log counts
 }
 
 // newDevSocket is the app's socket, nil when nothing in it needs one: never in
@@ -82,6 +84,8 @@ func (d *devSocket) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.CloseNow()
+	d.conns.Add(1)
+	defer d.conns.Add(-1)
 	ctx := ws.CloseRead(r.Context())
 	sent := make([]string, len(d.channels))
 	seen := make([]bool, len(d.channels))

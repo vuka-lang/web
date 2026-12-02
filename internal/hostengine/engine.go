@@ -12,11 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +29,7 @@ import (
 	"github.com/vuka-lang/web/v2"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
 	"github.com/vuka-lang/web/v2/internal/joinhook"
+	"github.com/vuka-lang/web/v2/internal/stophook"
 )
 
 // Config is what the engine runs with: cmd/vuka-engine's flags.
@@ -83,12 +86,14 @@ type engine struct {
 	cfg  Config
 	logf func(format string, args ...any)
 
-	ready   chan readyCall
-	stop    chan chan struct{}
-	readied atomic.Bool
-	app     atomic.Pointer[web.App]
-	name    string   // the manifest's, once ready
-	mounted *tracker // the instances mounted in the host, once ready
+	ready    chan readyCall
+	stop     chan chan struct{}
+	readied  atomic.Bool
+	app      atomic.Pointer[web.App]
+	name     string   // the manifest's, once ready
+	mounted  *tracker // the instances mounted in the host, once ready
+	inflight inflight // the HTTP requests being served
+	conns    conns    // the HTTP connections, by state
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -154,20 +159,277 @@ func Run(ctx context.Context, cfg Config) error {
 	case serveErr = <-served:
 	case <-ctx.Done():
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), or(cfg.ShutdownTimeout, 10*time.Second))
-	defer cancel()
 	if errors.Is(serveErr, http.ErrServerClosed) {
 		serveErr = nil
 	}
-	err = errors.Join(serveErr, srv.Shutdown(sctx), e.app.Load().Stop(sctx))
+	return errors.Join(serveErr, e.shutdown(srv, conn, stopped))
+}
+
+// replyTimeout bounds stop's reply and the unmounts before it reaching the
+// host once the shutdown is done, or its deadline passed.
+const replyTimeout = time.Second
+
+// shutdown ends the serving: the server's Shutdown, closing the live pages
+// as it starts (a page on the event-stream fallback is a request in flight,
+// which Shutdown would otherwise wait for), the app's Stop, and — for a
+// stop (stopped non-nil) — the unmounts of the pages it closed reaching the
+// host, then stop's reply. The shutdown has ShutdownTimeout; when that
+// passes, what was still draining is logged on one line and closed at once,
+// and the stop goes on to its reply: a deadline is a degraded stop, not a
+// failed one, so it isn't an error.
+func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan struct{}) error {
+	app := e.app.Load()
+	timeout := or(e.cfg.ShutdownTimeout, 10*time.Second)
+	sctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	srv.RegisterOnShutdown(func() { stophook.Close(app) })
+	// A connection that hasn't sent a request yet (a browser's preconnect)
+	// carries no work, yet Shutdown counts it as busy for its first 5s.
+	srv.RegisterOnShutdown(e.conns.closeUnused)
+	forced := make(chan struct{})
+	deadline := time.AfterFunc(timeout, func() {
+		defer close(forced)
+		e.logf("%s", e.draining(timeout, conn, stopped != nil))
+		srv.Close() // the requests in flight and the connections they hold
+		// and the live sockets: a close handshake a page doesn't answer
+		// holds its socket's Close (and so the app's) for seconds, which
+		// only the connection under it closing cuts short
+		e.conns.closeIn(http.StateHijacked)
+		stophook.Force(app)
+	})
+	err := errors.Join(srv.Shutdown(sctx), app.Stop(sctx))
 	if stopped != nil {
 		// the pages closing unmount their instances: those reach the host
 		// before stop's reply
 		e.mounted.wait(sctx)
+	}
+	rctx, done := context.WithTimeout(context.Background(), replyTimeout)
+	defer done()
+	if !deadline.Stop() {
+		<-forced // the line is logged and what it named is closed
+		err = dropDeadline(err)
+		if stopped != nil {
+			e.mounted.wait(rctx) // the pages it closed unmounting
+		}
+	}
+	if stopped != nil {
 		close(stopped)   // stop's reply goes out…
-		conn.Drain(sctx) // …before the socket closes
+		conn.Drain(rctx) // …before the socket closes
 	}
 	return err
+}
+
+// dropDeadline is err without the shutdown's context ending: the deadline
+// passing was logged with what it cut short.
+func dropDeadline(err error) error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		var keep []error
+		for _, e := range j.Unwrap() {
+			keep = append(keep, dropDeadline(e))
+		}
+		return errors.Join(keep...)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+	return err
+}
+
+// draining is the line a shutdown's deadline logs: what was still open
+// then. The HTTP side is the server's connections in flight (the requests
+// they serve, with how long each has run: a long one is a stream or a
+// handler not returning); the live side the app's live connections, parked
+// sessions and development sockets; the host side the instances mounted in
+// the host and not unmounted yet, and the frames to or from it not written
+// yet (stop's own reply aside).
+func (e *engine) draining(timeout time.Duration, conn *hostproto.Conn, stopping bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "stop: the shutdown deadline (%s) passed, closing what was still draining:", timeout)
+	reqs := e.inflight.list()
+	fmt.Fprintf(&b, " http_requests=%d", len(reqs))
+	if len(reqs) > 0 {
+		fmt.Fprintf(&b, " [%s]", strings.Join(reqs, ", "))
+	}
+	n := e.conns.count()
+	fmt.Fprintf(&b, " http_conns=%d (new=%d active=%d idle=%d hijacked=%d)",
+		n[http.StateNew]+n[http.StateActive]+n[http.StateIdle]+n[http.StateHijacked],
+		n[http.StateNew], n[http.StateActive], n[http.StateIdle], n[http.StateHijacked])
+	if app := e.app.Load(); app != nil {
+		l := stophook.Open(app)
+		fmt.Fprintf(&b, " live_sockets=%d live_streams=%d live_joined=%d parked=%d parked_parts=%d dev_sockets=%d",
+			l.Sockets, l.Streams, l.Joined, l.Parked, l.Parts, l.Dev)
+	}
+	if e.mounted != nil {
+		comps := e.mounted.components()
+		fmt.Fprintf(&b, " unmounts_pending=%d", len(comps))
+		if len(comps) > 0 {
+			fmt.Fprintf(&b, " [%s]", strings.Join(comps, ", "))
+		}
+	}
+	pending := conn.Pending()
+	if stopping && pending > 0 {
+		pending-- // stop's own reply, which goes out next
+	}
+	fmt.Fprintf(&b, " host_frames_pending=%d", pending)
+	return b.String()
+}
+
+// conns is the server's connections, each in its state
+// (http.Server.ConnState) — a hijacked one, a live page's socket, kept
+// until it is closed — from the listener's accept (connListener) to the
+// close of the connection, whoever closes it.
+type conns struct {
+	mu sync.Mutex
+	m  map[net.Conn]http.ConnState
+}
+
+// connListener is a listener whose connections conns tracks.
+type connListener struct {
+	net.Listener
+	cs *conns
+}
+
+func (l connListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tc := &trackedConn{Conn: c, cs: l.cs}
+	l.cs.set(tc, http.StateNew)
+	return tc, nil
+}
+
+type trackedConn struct {
+	net.Conn
+	cs *conns
+}
+
+func (c *trackedConn) Close() error {
+	c.cs.remove(c)
+	return c.Conn.Close()
+}
+
+// ReadFrom and CloseWrite keep what the server finds on a TCP connection:
+// sendfile for a file's response, the half-close before closing one.
+func (c *trackedConn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
+
+func (c *trackedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+func (cs *conns) set(c net.Conn, st http.ConnState) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.m == nil {
+		cs.m = map[net.Conn]http.ConnState{}
+	}
+	cs.m[c] = st
+}
+
+func (cs *conns) remove(c net.Conn) {
+	cs.mu.Lock()
+	delete(cs.m, c)
+	cs.mu.Unlock()
+}
+
+// track is the server's ConnState.
+func (cs *conns) track(c net.Conn, st http.ConnState) {
+	if st == http.StateClosed {
+		cs.remove(c)
+		return
+	}
+	if _, ok := c.(*trackedConn); ok {
+		cs.set(c, st)
+	}
+}
+
+// closeIn closes the connections in one of the states.
+func (cs *conns) closeIn(states ...http.ConnState) {
+	cs.mu.Lock()
+	var close []net.Conn
+	for c, st := range cs.m {
+		if slices.Contains(states, st) {
+			close = append(close, c)
+		}
+	}
+	cs.mu.Unlock()
+	for _, c := range close {
+		c.Close()
+	}
+}
+
+// closeUnused closes the connections no request arrived on yet, as
+// Shutdown itself does once they are 5s old. A request whose first bytes
+// were arriving just then is cut, as it would be refused on a new
+// connection: the listener is closed.
+func (cs *conns) closeUnused() { cs.closeIn(http.StateNew) }
+
+// count is how many connections are in each state.
+func (cs *conns) count() map[http.ConnState]int {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	n := map[http.ConnState]int{}
+	for _, st := range cs.m {
+		n[st]++
+	}
+	return n
+}
+
+// inflight is the server's requests in flight, for the deadline's line.
+type inflight struct {
+	mu   sync.Mutex
+	next uint64
+	reqs map[uint64]inflightReq
+}
+
+type inflightReq struct {
+	method, path string
+	stream       bool
+	start        time.Time
+}
+
+func (f *inflight) wrap(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.next++
+		id := f.next
+		if f.reqs == nil {
+			f.reqs = map[uint64]inflightReq{}
+		}
+		f.reqs[id] = inflightReq{method: r.Method, path: r.URL.Path, stream: r.URL.Query().Get("transport") == "sse", start: time.Now()}
+		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			delete(f.reqs, id)
+			f.mu.Unlock()
+		}()
+		h.ServeHTTP(w, r)
+	})
+}
+
+// list names the requests in flight, oldest first: method, path (no
+// query: it may carry a token), an event stream marked, and how long each
+// has run.
+func (f *inflight) list() []string {
+	f.mu.Lock()
+	reqs := make([]inflightReq, 0, len(f.reqs))
+	for _, r := range f.reqs {
+		reqs = append(reqs, r)
+	}
+	f.mu.Unlock()
+	slices.SortFunc(reqs, func(a, b inflightReq) int { return a.start.Compare(b.start) })
+	out := make([]string, len(reqs))
+	for i, r := range reqs {
+		kind := ""
+		if r.stream {
+			kind = " live event stream"
+		}
+		out[i] = fmt.Sprintf("%s %s%s %s", r.method, r.path, kind, time.Since(r.start).Round(time.Millisecond))
+	}
+	return out
 }
 
 func or(d, def time.Duration) time.Duration {
@@ -275,7 +537,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if r, ok := guardedRoute(m); ok && !caps.Guards {
 		return nil, nil, fmt.Errorf("the manifest's route %s names guards, and the host didn't declare the %q cap: a host answering the guard call lists it in ready's caps", r, hostproto.CapGuards)
 	}
-	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]bool{}}
+	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
@@ -303,8 +565,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		app.Stop(context.Background())
 		return nil, nil, err
 	}
+	ln = connListener{ln, &e.conns}
 	e.app.Store(app)
-	return &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second}, ln, nil
+	return &http.Server{Handler: e.inflight.wrap(app.Handler()), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
 }
 
 // manifest is the host's manifest: the file's when there is one — what
@@ -425,18 +688,31 @@ func update(ctx context.Context, b host.HostBridge, req host.UpdateRequest) (hos
 type tracker struct {
 	host.HostBridge
 	mu   sync.Mutex
-	live map[string]bool
-	idle chan struct{} // closed when live empties
+	live map[string]string // session → its component
+	idle chan struct{}     // closed when live empties
 }
 
 func (t *tracker) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
 	r, err := t.HostBridge.Mount(ctx, req)
 	if err == nil {
 		t.mu.Lock()
-		t.live[req.Session] = true
+		t.live[req.Session] = req.Component
 		t.mu.Unlock()
 	}
 	return r, err
+}
+
+// components are the components of the instances mounted and not
+// unmounted yet, sorted.
+func (t *tracker) components() []string {
+	t.mu.Lock()
+	out := make([]string, 0, len(t.live))
+	for _, c := range t.live {
+		out = append(out, c)
+	}
+	t.mu.Unlock()
+	slices.Sort(out)
+	return out
 }
 
 func (t *tracker) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
