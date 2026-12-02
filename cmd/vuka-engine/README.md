@@ -25,6 +25,7 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 | `--addr <addr>` | where to serve; default the app's `[server] addr` (see [The app's configuration](#the-apps-configuration)), else `:` + `$PORT`, else `:8080`. `127.0.0.1:0` picks a free port, which `ready`'s reply names |
 | `--config <file>` | an override file of the app's configuration, as a Go app's `--config` (`VUKA_CONFIG` too); one dash or two, `--config=file` too |
 | `--config-dump` | at `ready`, print the app's effective configuration (every key, its value, layer and source) on stdout and exit: status 0, or 1 with the errors on stderr |
+| `--secure-cookie` | the visitor's session cookie (the `"session"` cap) is `Secure` on every response, not only HTTPS ones: for TLS ending at a proxy that doesn't send `X-Forwarded-Proto: https` |
 | `--dev` | development (`VUKA_DEV=1` for the web app): internal errors in responses, the readable runtime, the toolbar, and each `err` frame the host answers with logged with its code and message |
 
 ## Lifecycle
@@ -100,6 +101,23 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   chains (`"layouts": ["site", "admin"]`, outermost first), rendering a
   page in its chain. The engine takes layouts whatever the caps; the cap
   in its reply tells the host it knows them.
+- `"errors"`: the engine knows the manifest's `"errors"`, error pages
+  (`[{"status": 404, "ir": <tree>}, {"ir": <tree>}]`, compiled like a
+  page's template; one without a status answers every other status). A
+  page's HTML error — a path no route serves, a guard's refusal, a URL
+  parameter that doesn't convert, a failed mount — renders the page for
+  its status in the engine's document, its tree reading `status`,
+  `statusText` and `message` (a failure's own text only in `--dev`);
+  without one, the built-in page. Taken whatever the caps.
+- `"flash"`: results of `event`, `info`, `update`, `guard` and
+  `request` may carry `"flash": [{"level", "text"}, …]`, messages for
+  the visitor kept as a Go page's `web.Flash` keeps them — a signed
+  cookie over HTTP (a guard's redirect, an endpoint's 303), the live
+  connection's otherwise — and every page and layout reads them by the
+  bare path `messages`, each shown once. Taken whatever the caps.
+- `"session"`: the engine keeps a session per visitor and the calls
+  carry the visitor (see [Sessions](#sessions)). Without the cap the
+  engine sets no cookie and calls carry no `visitor`.
 
 ```json
 → {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
@@ -177,6 +195,55 @@ app's pages link theirs:
 
 Without the key pages link no stylesheet. Files the stylesheet references
 with `url()` aren't served by the engine yet.
+
+### Sessions
+
+With the `"session"` cap the engine owns a server-side session per
+visitor, as a Go app's auth module owns its sign-in session: the host
+reads it in the calls' `"visitor"` and writes it through results'
+`"session"`; it never sees or sets a cookie.
+
+- The cookie, `vk_visitor`, holds 32 random bytes (base64url):
+  `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` 14 days, `Secure` on
+  HTTPS (`r.TLS`, or `X-Forwarded-Proto: https`) or with
+  `--secure-cookie`. The engine sets it on the first HTTP response a
+  browser without one gets (a page, an endpoint), and again when the
+  session it names ended; a live page's socket has no response, and
+  carries the cookie its page's response set. The CSRF protection knows
+  it as a session cookie (`web.SessionCookies`), as auth's.
+- `mount`, `event`, `info`, `update`, `guard` and `request` carry
+  `"visitor": {"id", "values", "user"}`. `id` is the session's id —
+  the SHA-256 of the cookie's value, hex, never the value itself —
+  the same across the visitor's pages, tabs and requests until the
+  session is cycled or ends, and distinct from an instance's
+  `"session"`. `values` are the session's values (`{}` for none),
+  read at each call. `user` is `null`: the engine signs no one in for
+  host apps yet.
+- The results of `mount`, `event`, `update` and `request` may carry
+  `"session": {"set": {…}, "delete": […], "cycle": true}`: values set
+  (JSON values) and deleted, applied once the call returns. `cycle`
+  gives the session a new cookie and id, its values kept — what a
+  sign-in does, so an id planted before it is worth nothing after — and
+  closes the live pages of the old session (code 4001: they reload
+  under the new one). A cycle sets a cookie, so it needs an HTTP
+  response: a `request`'s, or a `mount`'s in a page's first render;
+  from an `event`, an `update` or a live join's `mount` it is the
+  call's error (`session_cycle_live`) and nothing of the write applies.
+  `info` and `guard` results write no session (an `info` writing one is
+  an error: a topic's message may reach many visitors).
+- Sessions are in the engine's memory, as auth's default
+  `MemorySessions`: lost when the engine exits, not shared between
+  engines; one lasts 14 days from its first write.
+
+```json
+← {"id": 10, "method": "event", "params": {"component": "Cart", "session": "4c…", "state": {"count": 0},
+     "event": "Add", "args": [], "visitor": {"id": "e3b0…", "values": {}, "user": null}}}
+→ {"id": 10, "r": {"state": {"count": 1}, "session": {"set": {"count": 1}}}}
+← {"id": 11, "method": "request", "params": {"endpoint": "/signin", "method": "POST", …,
+     "visitor": {"id": "e3b0…", "values": {"count": 1}, "user": null}}}
+→ {"id": 11, "r": {"status": 303, "headers": {"Location": "/"},
+     "session": {"set": {"user_id": 7}, "cycle": true}}}
+```
 
 ### The app's configuration
 
