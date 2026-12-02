@@ -27,6 +27,7 @@ import (
 	"github.com/vuka-lang/ui/v2"
 	"github.com/vuka-lang/ui/v2/live/host"
 	"github.com/vuka-lang/web/v2"
+	"github.com/vuka-lang/web/v2/internal/csshook"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
 	"github.com/vuka-lang/web/v2/internal/joinhook"
 	"github.com/vuka-lang/web/v2/internal/stophook"
@@ -618,6 +619,8 @@ func sameJSON(a, b []byte) (bool, error) {
 // joined and broadcast to as any page. A route's guards run before its
 // page renders, on its request, its join and each navigation to it, as
 // a Go page's GuardOf does (guardPage).
+// The manifest's stylesheet (css), when it names one, is the app's: every
+// page links it, as a Go app's (csshook.File).
 // When b takes update (host.UpdateBridge) a page's tag takes a patch
 // (host.URLPatch): a navigation to another URL of its route keeps the
 // instance and updates it; otherwise every navigation mounts afresh.
@@ -627,7 +630,11 @@ func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		return nil, err
 	}
 	_, updates := b.(host.UpdateBridge)
-	app := web.New(append([]web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}, opts...)...)
+	base := []web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}
+	if m.CSS != "" {
+		base = append(base, csshook.File(m.CSS).(web.Option))
+	}
+	app := web.New(append(base, opts...)...)
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
