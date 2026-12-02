@@ -80,6 +80,9 @@ type Caps struct {
 	// submitted it until its next submit (vuka-lang/ui#164). Without,
 	// a result's errors are dropped.
 	FormErrors bool
+	// Deferred ("deferred"): the host answers the load call, which a
+	// manifest whose components defer groups needs (vuka-lang/web#185).
+	Deferred bool
 }
 
 // The caps' names in ready's "caps".
@@ -100,6 +103,7 @@ const (
 	CapKit         = "kit"
 	CapPush        = "push"
 	CapFormErrors  = "form_errors"
+	CapDeferred    = "deferred"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -142,6 +146,8 @@ func ParseCaps(names []string) Caps {
 			c.Push = true
 		case CapFormErrors:
 			c.FormErrors = true
+		case CapDeferred:
+			c.Deferred = true
 		}
 	}
 	return c
@@ -200,6 +206,9 @@ func (c Caps) List() []string {
 	}
 	if c.FormErrors {
 		out = append(out, CapFormErrors)
+	}
+	if c.Deferred {
+		out = append(out, CapDeferred)
 	}
 	return out
 }
@@ -348,6 +357,16 @@ func Serve(b host.HostBridge) Handler {
 			if r, ok, err := serveChange(ctx, b, params); ok { // bind.go
 				return r, err
 			}
+		case "load":
+			lb, ok := b.(host.LoadBridge)
+			if !ok {
+				break
+			}
+			var req host.LoadRequest
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return lb.Load(ctx, req)
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

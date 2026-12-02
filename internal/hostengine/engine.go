@@ -571,6 +571,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if r, ok := guardedRoute(m); ok && !caps.Guards {
 		return nil, nil, fmt.Errorf("the manifest's route %s names guards, and the host didn't declare the %q cap: a host answering the guard call lists it in ready's caps", r, hostproto.CapGuards)
 	}
+	if err := checkDeferredCap(m, caps); err != nil {
+		return nil, nil, err
+	}
 	if c, ok := onChangeComponent(m); ok && !caps.Bind { // bind.go
 		return nil, nil, fmt.Errorf("the manifest's component %s declares on_change, and the host didn't declare the %q cap: a host answering the change call lists it in ready's caps", c, hostproto.CapBind)
 	}
