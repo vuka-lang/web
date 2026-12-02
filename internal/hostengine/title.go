@@ -1,0 +1,23 @@
+package hostengine
+
+import (
+	"context"
+
+	"github.com/vuka-lang/ui/v2/live/host"
+)
+
+// Titles and the document (vuka-lang/vuka docs/design/host-engine.md,
+// "Titles and the document head"): a page's <title> is its component's
+// title, read from the URL's fields as a Go page's Title() is before its
+// mount hook — so a navigation's reply carries the title of the page it
+// moved to, a patch's the one its new URL gives, and the runtime sets
+// document.title from it, as it does for a Go page. A component without
+// a title is titled with the app's name.
+
+// pageTitle is the title of the page of c whose URL ctx carries.
+func pageTitle(ctx context.Context, m *host.Manifest, c *host.Component) string {
+	if t, _ := c.PageInfo(ctx); t != "" {
+		return t
+	}
+	return m.Name
+}

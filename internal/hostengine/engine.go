@@ -638,7 +638,6 @@ func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
-		title := m.Name
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
 			if err := guardPage(ctx, ha, r.Path); err != nil {
 				return nil, err
@@ -648,7 +647,7 @@ func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(title, tag), nil
+			return document(m, pageTitle(ctx, m, c), tag), nil
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
@@ -668,12 +667,20 @@ func muxPattern(p string) string {
 	return p
 }
 
-func document(title string, page ui.Node) ui.Node {
-	return ui.El("html", nil,
-		ui.El("head", nil, ui.El("meta", []ui.Attr{{Name: "charset", Value: "utf-8"}}),
-			ui.El("meta", []ui.Attr{{Name: "name", Value: "viewport"}, {Name: "content", Value: "width=device-width, initial-scale=1"}}),
-			ui.El("title", nil, ui.Text(title))),
-		ui.El("body", nil, page))
+// document is the page's document (title.go): the manifest's lang on
+// <html>, its head after the engine's <meta> tags and the page's <title>.
+func document(m *host.Manifest, title string, page ui.Node) ui.Node {
+	head := []ui.Node{ui.El("meta", []ui.Attr{{Name: "charset", Value: "utf-8"}}),
+		ui.El("meta", []ui.Attr{{Name: "name", Value: "viewport"}, {Name: "content", Value: "width=device-width, initial-scale=1"}}),
+		ui.El("title", nil, ui.Text(title))}
+	if h := m.HeadNode(); h != nil {
+		head = append(head, h)
+	}
+	var attrs []ui.Attr
+	if m.Lang != "" {
+		attrs = []ui.Attr{{Name: "lang", Value: m.Lang}}
+	}
+	return ui.El("html", attrs, ui.El("head", nil, head...), ui.El("body", nil, page))
 }
 
 // v0 is a bridge as protocol v0 has it, whatever the one inside takes:
