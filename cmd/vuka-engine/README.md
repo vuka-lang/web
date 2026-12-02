@@ -38,8 +38,8 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
    those the host declared (see [Caps](#caps)). A manifest that doesn't decode, or an address it
    can't bind, is an `err` reply (`ready_failed`) and exit status 1.
 4. While serving, the engine calls the host's `mount`, `event`, `info`,
-   `update` (with the cap) and `unmount` (`unmount` without waiting for
-   its reply), and the host
+   `update` and `guard` (with their caps) and `unmount` (`unmount` without
+   waiting for its reply), and the host
    may send `publish` (`{"topic", "data"}`: a broadcast, delivered as
    `info` to every instance subscribed to the topic, which then
    re-renders) and `stop`.
@@ -75,11 +75,33 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   empty list leaves every one); absent, they stay. Without the cap the
   engine ignores it, and the topics are those `mount` listed.
 
+- `"guards"`: the host answers `guard`, which a manifest whose routes
+  name guards (`"guards": ["signed_in", …]`) needs — without the cap,
+  such a manifest fails `ready`. Before a guarded route's page renders —
+  its request, its live join and every navigation to it — the engine
+  asks each guard in order:
+  `{"guard", "component", "route", "url", "params", "state"}` (`state`
+  the fields the URL binds, as `mount` would get them; no session, as no
+  instance exists yet) → `{"ok": true}`, `{"redirect": url}` (a 302, or
+  a live navigation's redirect) or `{"error": {"code", "message"}}` (the
+  error page: `not_found` 404, `unauthorized` 401, `bad_request` 400, any
+  other code 403). An `err` reply is the page's error.
+- `"layouts"`: the engine knows the manifest's `"layouts"` (templates
+  compiled with `vuka ir -layout`, each with one slot) and routes'
+  chains (`"layouts": ["site", "admin"]`, outermost first), rendering a
+  page in its chain. The engine takes layouts whatever the caps; the cap
+  in its reply tells the host it knows them.
+
 ```json
 → {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
 ← {"id": 1, "r": {"addr": "127.0.0.1:8000", "caps": ["update", "resubscribe"]}}
 ← {"id": 7, "method": "update", "params": {"component": "Feed", "session": "9f…", "state": {"room": "b", "items": […]}, "url": "/feed/b", "params": {"room": "b"}}}
 → {"id": 7, "r": {"state": {"room": "b", "items": []}, "subscribe": ["feed:b"]}}
+```
+
+```json
+← {"id": 8, "method": "guard", "params": {"guard": "signed_in", "component": "Account", "route": "/accounts/{id}", "url": "/accounts/7", "params": {"id": "7"}, "state": {"id": 7}}}
+→ {"id": 8, "r": {"redirect": "/login?next=%2Faccounts%2F7"}}
 ```
 
 ## The protocol, as implemented

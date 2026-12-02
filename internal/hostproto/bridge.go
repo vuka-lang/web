@@ -19,12 +19,21 @@ type Caps struct {
 	// Resubscribe ("resubscribe"): results of event, info and update may
 	// list the instance's topics ("subscribe"), replacing them.
 	Resubscribe bool
+	// Guards ("guards"): the host answers the guard call, which a
+	// manifest whose routes name guards needs.
+	Guards bool
+	// Layouts ("layouts"): the host's manifest may declare layouts and
+	// routes' chains. The engine takes a manifest's layouts whatever the
+	// caps; the cap tells a host whether the engine knows them.
+	Layouts bool
 }
 
 // The caps' names in ready's "caps".
 const (
 	CapUpdate      = "update"
 	CapResubscribe = "resubscribe"
+	CapGuards      = "guards"
+	CapLayouts     = "layouts"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -37,6 +46,10 @@ func ParseCaps(names []string) Caps {
 			c.Update = true
 		case CapResubscribe:
 			c.Resubscribe = true
+		case CapGuards:
+			c.Guards = true
+		case CapLayouts:
+			c.Layouts = true
 		}
 	}
 	return c
@@ -50,6 +63,12 @@ func (c Caps) List() []string {
 	}
 	if c.Resubscribe {
 		out = append(out, CapResubscribe)
+	}
+	if c.Guards {
+		out = append(out, CapGuards)
+	}
+	if c.Layouts {
+		out = append(out, CapLayouts)
 	}
 	return out
 }
@@ -67,7 +86,10 @@ type Bridge struct {
 	Caps Caps
 }
 
-var _ host.UpdateBridge = Bridge{}
+var (
+	_ host.UpdateBridge = Bridge{}
+	_ host.GuardBridge  = Bridge{}
+)
 
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
 	var res host.MountResult
@@ -96,6 +118,14 @@ func (b Bridge) state(ctx context.Context, method string, req any) (host.StateRe
 	return res, err
 }
 
+// Guard asks the host's guard whether a page may mount: the guard call,
+// waiting for its reply.
+func (b Bridge) Guard(ctx context.Context, req host.GuardRequest) (host.GuardResult, error) {
+	var res host.GuardResult
+	err := b.C.Call(ctx, "guard", req, &res)
+	return res, err
+}
+
 // Unmount sends unmount without waiting (Conn.NotifyAsync) and returns
 // at once.
 func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
@@ -104,8 +134,8 @@ func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
 }
 
 // Serve is the host's side of b's calls: a Handler answering mount,
-// event, info and unmount by calling b, and update when b is a
-// host.UpdateBridge — what a host written in Go (tests, an in-process
+// event, info and unmount by calling b, update when b is a
+// host.UpdateBridge, and guard when it is a host.GuardBridge — what a host written in Go (tests, an in-process
 // host) serves over a Conn.
 func Serve(b host.HostBridge) Handler {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -138,6 +168,16 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return ub.Update(ctx, req)
+		case "guard":
+			gb, ok := b.(host.GuardBridge)
+			if !ok {
+				break
+			}
+			var req host.GuardRequest
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return gb.Guard(ctx, req)
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {
