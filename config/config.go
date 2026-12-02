@@ -107,6 +107,8 @@ var st struct {
 	sections  map[string]*section
 	asked     map[string]bool
 	buildTime []string
+	project   string // Project's file: the base layer in place of the module's
+	hosted    bool   // Project was called: no file beside the binary
 
 	loaded   bool
 	files    []layerFile
@@ -244,12 +246,17 @@ func load() {
 	if st.embedded == nil {
 		// without an embedded copy the module's file is the base, even
 		// when it is also beside the binary (go build -o . at the root)
-		if module = moduleConfig(); module != "" {
+		if st.hosted {
+			module = st.project
+		} else {
+			module = moduleConfig()
+		}
+		if module != "" {
 			seen[realPath(module)] = true
 		}
 	}
 	exeDir := ""
-	if exe, err := executable(); err == nil {
+	if exe, err := executable(); err == nil && !st.hosted {
 		exeDir = filepath.Dir(realPath(exe))
 		if p := filepath.Join(exeDir, "vuka.toml"); !seen[realPath(p)] {
 			read(Beside, p, p, false)

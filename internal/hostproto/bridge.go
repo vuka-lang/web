@@ -29,6 +29,10 @@ type Caps struct {
 	// routes' chains. The engine takes a manifest's layouts whatever the
 	// caps; the cap tells a host whether the engine knows them.
 	Layouts bool
+	// Config ("config"): ready's reply carries the app's configuration,
+	// its manifest's config sections resolved, and the host may call
+	// config for one key (vuka-lang/python#34).
+	Config bool
 }
 
 // The caps' names in ready's "caps".
@@ -38,6 +42,7 @@ const (
 	CapEndpoints   = "endpoints"
 	CapGuards      = "guards"
 	CapLayouts     = "layouts"
+	CapConfig      = "config"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -56,6 +61,8 @@ func ParseCaps(names []string) Caps {
 			c.Guards = true
 		case CapLayouts:
 			c.Layouts = true
+		case CapConfig:
+			c.Config = true
 		}
 	}
 	return c
@@ -78,6 +85,9 @@ func (c Caps) List() []string {
 	}
 	if c.Layouts {
 		out = append(out, CapLayouts)
+	}
+	if c.Config {
+		out = append(out, CapConfig)
 	}
 	return out
 }
