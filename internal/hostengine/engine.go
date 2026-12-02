@@ -372,6 +372,7 @@ func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 			return document(title, tag)
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
+	registerEndpoints(app, m, b)
 	if err := app.Build(); err != nil {
 		return nil, err
 	}

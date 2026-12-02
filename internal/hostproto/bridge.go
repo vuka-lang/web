@@ -19,12 +19,16 @@ type Caps struct {
 	// Resubscribe ("resubscribe"): results of event, info and update may
 	// list the instance's topics ("subscribe"), replacing them.
 	Resubscribe bool
+	// Endpoints ("endpoints"): the host answers the request call, its
+	// manifest's endpoints; without, the engine answers them 501.
+	Endpoints bool
 }
 
 // The caps' names in ready's "caps".
 const (
 	CapUpdate      = "update"
 	CapResubscribe = "resubscribe"
+	CapEndpoints   = "endpoints"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -37,6 +41,8 @@ func ParseCaps(names []string) Caps {
 			c.Update = true
 		case CapResubscribe:
 			c.Resubscribe = true
+		case CapEndpoints:
+			c.Endpoints = true
 		}
 	}
 	return c
@@ -50,6 +56,9 @@ func (c Caps) List() []string {
 	}
 	if c.Resubscribe {
 		out = append(out, CapResubscribe)
+	}
+	if c.Endpoints {
+		out = append(out, CapEndpoints)
 	}
 	return out
 }
@@ -138,6 +147,16 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return ub.Update(ctx, req)
+		case "request":
+			rb, ok := b.(host.RequestBridge)
+			if !ok {
+				break
+			}
+			var req host.Request
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return rb.Request(ctx, req)
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

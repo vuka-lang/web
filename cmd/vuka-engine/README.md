@@ -74,6 +74,9 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   `"subscribe": ["topic", …]`, which replaces the instance's topics (an
   empty list leaves every one); absent, they stay. Without the cap the
   engine ignores it, and the topics are those `mount` listed.
+- `"endpoints"`: the host answers `request`, one call per hit of an
+  endpoint the manifest declares (see [Endpoints](#endpoints)). Without
+  the cap the engine still routes the endpoints and answers them 501.
 
 ```json
 → {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
@@ -81,6 +84,54 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
 ← {"id": 7, "method": "update", "params": {"component": "Feed", "session": "9f…", "state": {"room": "b", "items": […]}, "url": "/feed/b", "params": {"room": "b"}}}
 → {"id": 7, "r": {"state": {"room": "b", "items": []}, "subscribe": ["feed:b"]}}
 ```
+
+### Endpoints
+
+The manifest's `"endpoints"`, `[{"method", "path", "params"}]`, are plain
+request/response routes beside the pages: `method` one of GET, POST,
+PUT, PATCH, DELETE (a GET answers HEAD too), `path` segments as a
+route's, `params` a kind (`string`, `int`, `float`, `bool`) for path
+parameters (string when not listed). A GET endpoint may not take a page
+route's paths, nor two endpoints of one method each other's.
+
+Each hit is one `request` call:
+
+```json
+← {"id": 9, "method": "request", "params": {"endpoint": "/api/items/{id}", "method": "GET",
+     "url": "/api/items/7?q=a", "params": {"id": 7}, "query": {"q": ["a"]},
+     "headers": {"accept": "application/json", "user-agent": "…"}}}
+→ {"id": 9, "r": {"status": 200, "headers": {"Cache-Control": "no-store"},
+     "body": {"kind": "json", "data": {"id": 7}}}}
+```
+
+- A path parameter that doesn't convert to its kind is a 404; the host
+  isn't called.
+- `headers` holds only Accept, Accept-Language, Content-Type, If-Match,
+  If-Modified-Since, If-None-Match, If-Unmodified-Since, Referer,
+  User-Agent and X-Requested-With, by lower-case name, several values
+  joined by `", "`. Cookies, Authorization and proxy headers stay with
+  the engine.
+- `body` (absent when empty) is `{"kind": "json", "data": <value>}` for
+  application/json and `*/*+json` (a body that isn't JSON is a 400),
+  `{"kind": "text", "data": "…"}` for text/*, form-urlencoded, XML and
+  JavaScript that is UTF-8, else `{"kind": "base64", "data": "…"}`.
+- The result's `status` (default 200) is 200–599; its `headers` may be
+  only Cache-Control, Content-Disposition, Content-Language,
+  Content-Type, ETag, Expires, Last-Modified, Location (with 201 or 3xx),
+  Retry-After and Vary; its `body` is as the request's, absent for none
+  (and for 204 and 304). Content-Type defaults by the body's kind:
+  application/json, text/plain; charset=utf-8, application/octet-stream.
+  A result breaking these is refused: a 500, logged.
+- Bodies are capped at 1 MiB (the decoded bytes) each way: a request
+  over it is a 413 without a call, a response over it is refused. No
+  streaming in this version.
+- An `err` reply maps by its code: `bad_request` 400, `unauthenticated`
+  401, `forbidden` 403, `not_found` 404, `conflict` 409, `invalid` 422
+  (the message is the response's), `unknown_method` 501; any other code
+  is a 500 whose message shows only under `--dev`.
+- Endpoints are app routes: the cross-origin protection refuses a
+  browser's cross-site POST, PUT, PATCH or DELETE (scripts and servers
+  that send no Origin pass).
 
 ## The protocol, as implemented
 
