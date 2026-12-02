@@ -5243,7 +5243,8 @@
       preds.get(id).opening = opening;
       if (rec) rec.sent = id;
     },
-    navigate: (el, a) => { move(String(a.href), false); },
+    // replace: a server push taking the current entry's place (a host result's navigate)
+    navigate: (el, a) => { move(String(a.href), false, null, !!a.replace); },
     // push sends an event to a handler as data-vk-on-<event> would.
     // Its predictions are what the chain changed since its last push.
     // push calls a handler: on the live instance over the page's socket

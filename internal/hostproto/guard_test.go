@@ -47,3 +47,12 @@ func TestBridgeGuardAndCaps(t *testing.T) {
 		t.Fatalf("guard of a host without guards: %#v", err)
 	}
 }
+
+// The streams and presence caps (vuka-lang/ui#151, #152) parse and list
+// in the protocol's order.
+func TestStreamsPresenceCaps(t *testing.T) {
+	c := ParseCaps([]string{"presence", "streams", "update"})
+	if c != (Caps{Update: true, Streams: true, Presence: true}) || !reflect.DeepEqual(c.List(), []string{"update", "streams", "presence"}) {
+		t.Fatalf("%+v %v", c, c.List())
+	}
+}
