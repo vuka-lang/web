@@ -103,6 +103,8 @@ type App struct {
 	noCSS     bool
 	cssSource string      // web.Tailwind's path, for the vuka command
 	cssFile   string      // a stylesheet kept built elsewhere (csshook.File)
+	islands   string      // islands kept built elsewhere (islandhook.Dir)
+	placed    []string    // the islands its pages place, which they must have
 	css       *stylesheet // nil: pages link no stylesheet
 	assets    *assetSet   // nil: no compiled styles or scripts
 

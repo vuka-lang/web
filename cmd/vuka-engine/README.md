@@ -302,6 +302,29 @@ host may call `config` for any key:
 An unset key's result is `{}`; a value that doesn't convert is an `err`
 reply, `bad_value`, naming where it was set.
 
+### Islands
+
+The manifest's `"islands": {"dir": …}` names the directory the host keeps
+its islands built in — `vuka islands` builds the component files of an
+islands directory into it: `manifest.json` and the chunks under `i/`, a
+Go app's built islands' layout — absolute, or relative to the engine's
+working directory. A tree places an island with an island node; the
+engine renders the host element the browser runtime mounts it in, as a
+Go page's, and serves the directory as a Go app's islands:
+
+- Without `--dev` the manifest is read once, at `ready` (a missing one,
+  or one without an island a tree places, fails `ready`), and the chunks
+  under `/_vuka/i/` are served immutable, their `.br`/`.gz` encodings
+  taken.
+- With `--dev` the directory is followed as `vuka run`'s is: a rebuilt
+  manifest is re-read and open pages told, the chunks revalidated, and
+  an island not built yet says so on the page. A host rebuilding its
+  islands needs no new manifest.
+
+A re-render changing an island's props patches them alone: the runtime
+hands the mounted component its new props, never remounting it. A call
+of a function prop sends its event with the call's first argument.
+
 ## The protocol, as implemented
 
 Frames are a 4-byte big-endian length and one JSON object (at most

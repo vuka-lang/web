@@ -29,6 +29,7 @@ import (
 	"github.com/vuka-lang/web/v2"
 	"github.com/vuka-lang/web/v2/internal/csshook"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
+	"github.com/vuka-lang/web/v2/internal/islandhook"
 	"github.com/vuka-lang/web/v2/internal/joinhook"
 	"github.com/vuka-lang/web/v2/internal/stophook"
 )
@@ -678,7 +679,8 @@ func sameJSON(a, b []byte) (bool, error) {
 // page renders, on its request, its join and each navigation to it, as
 // a Go page's GuardOf does (guardPage).
 // The manifest's stylesheet (css), when it names one, is the app's: every
-// page links it, as a Go app's (csshook.File).
+// page links it, as a Go app's (csshook.File). Its islands, when it has
+// them, are served as a Go app's built islands (islandhook.Dir).
 // When b takes update (host.UpdateBridge) a page's tag takes a patch
 // (host.URLPatch): a navigation to another URL of its route keeps the
 // instance and updates it; otherwise every navigation mounts afresh.
@@ -698,6 +700,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	base := []web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}
 	if m.CSS != "" {
 		base = append(base, csshook.File(m.CSS).(web.Option))
+	}
+	if m.Islands != nil {
+		base = append(base, islandhook.Dir(m.Islands.Dir, m.PlacedIslands()).(web.Option))
 	}
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m.Name)...)
