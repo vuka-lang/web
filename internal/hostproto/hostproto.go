@@ -212,6 +212,14 @@ func (c *Conn) Drain(ctx context.Context) error {
 	return err
 }
 
+// Pending is the work Drain waits for now: the peer's requests not yet
+// replied to, and NotifyAsync's requests not yet written.
+func (c *Conn) Pending() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.running
+}
+
 func (c *Conn) shut(why error) {
 	c.mu.Lock()
 	if c.closed {

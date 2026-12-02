@@ -46,7 +46,12 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 5. `stop`: the engine stops taking requests, closes its live pages (each
    instance's `unmount` reaches the host), replies `{}`, closes the socket
    and exits with status 0. The host closing the socket, SIGINT or SIGTERM
-   shut it down the same way.
+   shut it down the same way. The shutdown has 10s: when they pass with
+   work still draining, the engine logs one line naming it (requests in
+   flight, connections by state, live sockets and streams, parked
+   sessions, instances not unmounted yet, frames to the host not written
+   yet), closes it, and still replies to `stop` and exits with status 0 —
+   a degraded stop, not a failed one.
 
 ### The manifest's sources
 
