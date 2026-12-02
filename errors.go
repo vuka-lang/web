@@ -146,6 +146,9 @@ func (a *App) writeError(w http.ResponseWriter, r *http.Request, err error, html
 		a.onError(w, r, e, htmlPage)
 		return
 	}
+	if htmlPage && a.errorPage(w, r, e) {
+		return
+	}
 	if htmlPage {
 		navError(w, r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
