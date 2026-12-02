@@ -95,10 +95,11 @@ type engine struct {
 	stop     chan chan struct{}
 	readied  atomic.Bool
 	app      atomic.Pointer[web.App]
-	name     string   // the manifest's, once ready
-	mounted  *tracker // the instances mounted in the host, once ready
-	inflight inflight // the HTTP requests being served
-	conns    conns    // the HTTP connections, by state
+	name     string                       // the manifest's, once ready
+	mounted  *tracker                     // the instances mounted in the host, once ready
+	uploads  atomic.Pointer[host.Uploads] // the app's upload fields' files, once ready
+	inflight inflight                     // the HTTP requests being served
+	conns    conns                        // the HTTP connections, by state
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -501,6 +502,16 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return nil, nil
+	case "read_upload":
+		ups := e.uploads.Load()
+		if ups == nil {
+			return nil, &host.Error{Code: "not_ready", Message: "read_upload before ready was answered"}
+		}
+		var p host.ReadUploadRequest
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return ups.Read(p)
 	case "stop":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "stop before ready was answered"}
@@ -542,6 +553,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if r, ok := guardedRoute(m); ok && !caps.Guards {
 		return nil, nil, fmt.Errorf("the manifest's route %s names guards, and the host didn't declare the %q cap: a host answering the guard call lists it in ready's caps", r, hostproto.CapGuards)
 	}
+	if f, ok := uploadField(m); ok && !caps.Uploads {
+		return nil, nil, fmt.Errorf("the manifest's %s is an upload field, and the host didn't declare the %q cap: a host reading its files with read_upload lists it in ready's caps", f, hostproto.CapUploads)
+	}
 	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
 	var opts []web.Option
@@ -556,10 +570,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		bridge = v0{bridge}
 	}
 	e.name = m.Name
-	app, err := NewApp(m, bridge, opts...)
+	app, ha, err := newApp(m, bridge, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
+	e.uploads.Store(ha.Uploads())
 	if err := app.Start(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -633,17 +648,27 @@ func sameJSON(a, b []byte) (bool, error) {
 // When b takes update (host.UpdateBridge) a page's tag takes a patch
 // (host.URLPatch): a navigation to another URL of its route keeps the
 // instance and updates it; otherwise every navigation mounts afresh.
+// A manifest with upload fields has the app's upload route answered by
+// its host.Uploads (uploads.go).
 func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, error) {
+	app, _, err := newApp(m, b, opts...)
+	return app, err
+}
+
+func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, *host.App, error) {
 	ha, err := host.NewApp(m, b)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, updates := b.(host.UpdateBridge)
 	base := []web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}
 	if m.CSS != "" {
 		base = append(base, csshook.File(m.CSS).(web.Option))
 	}
+	base = append(base, hostOptions(ha, m.Name)...)
 	app := web.New(append(base, opts...)...)
+	// presence diffs ride the app's broadcasts, and so its relay
+	ha.Publish = app.Broadcast
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
@@ -661,10 +686,13 @@ func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
-	if err := app.Build(); err != nil {
-		return nil, err
+	if _, ok := uploadField(m); ok {
+		serveUploads(app, ha.Uploads())
 	}
-	return app, nil
+	if err := app.Build(); err != nil {
+		return nil, nil, err
+	}
+	return app, ha, nil
 }
 
 // muxPattern is a manifest route's path as the router's pattern: its

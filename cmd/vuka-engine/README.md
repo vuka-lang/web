@@ -99,6 +99,20 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   chains (`"layouts": ["site", "admin"]`, outermost first), rendering a
   page in its chain. The engine takes layouts whatever the caps; the cap
   in its reply tells the host it knows them.
+- `"errors"`: the engine knows the manifest's `"errors"`, error pages
+  (`[{"status": 404, "ir": <tree>}, {"ir": <tree>}]`, compiled like a
+  page's template; one without a status answers every other status). A
+  page's HTML error — a path no route serves, a guard's refusal, a URL
+  parameter that doesn't convert, a failed mount — renders the page for
+  its status in the engine's document, its tree reading `status`,
+  `statusText` and `message` (a failure's own text only in `--dev`);
+  without one, the built-in page. Taken whatever the caps.
+- `"flash"`: results of `event`, `info`, `update`, `guard` and
+  `request` may carry `"flash": [{"level", "text"}, …]`, messages for
+  the visitor kept as a Go page's `web.Flash` keeps them — a signed
+  cookie over HTTP (a guard's redirect, an endpoint's 303), the live
+  connection's otherwise — and every page and layout reads them by the
+  bare path `messages`, each shown once. Taken whatever the caps.
 - `"session"`: the engine keeps a session per visitor and the calls
   carry the visitor (see [Sessions](#sessions)). Without the cap the
   engine sets no cookie and calls carry no `visitor`.
