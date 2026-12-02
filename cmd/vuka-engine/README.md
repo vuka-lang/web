@@ -33,11 +33,13 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 3. `ready`: the engine decodes the manifest, builds the app — each route a
    GET page rendering its component, served the way a Go page is: first
    render over HTTP, the live socket's joins, events and broadcasts — and
-   listens on `--addr`. Its reply is `{"addr": "<host:port>"}`, the
-   address it bound. A manifest that doesn't decode, or an address it
+   listens on `--addr`. Its reply is `{"addr": "<host:port>", "caps": […]}`,
+   the address it bound and the optional parts of the protocol it uses of
+   those the host declared (see [Caps](#caps)). A manifest that doesn't decode, or an address it
    can't bind, is an `err` reply (`ready_failed`) and exit status 1.
-4. While serving, the engine calls the host's `mount`, `event`, `info`
-   and `unmount` (`unmount` without waiting for its reply), and the host
+4. While serving, the engine calls the host's `mount`, `event`, `info`,
+   `update` (with the cap) and `unmount` (`unmount` without waiting for
+   its reply), and the host
    may send `publish` (`{"topic", "data"}`: a broadcast, delivered as
    `info` to every instance subscribed to the topic, which then
    re-renders) and `stop`.
@@ -52,6 +54,33 @@ The manifest comes from `--manifest`, from `ready`'s `{"manifest": …}`,
 or both. With the file, the file is authoritative: a manifest in `ready`
 must be the same JSON value, else `ready` fails. Without the file,
 `ready`'s is used.
+
+### Caps
+
+`ready`'s params may carry `"caps"`, the optional parts of the protocol
+the host takes; the engine ignores names it doesn't know, and its reply
+lists those it uses. A host declaring none gets protocol v0's behaviour.
+
+- `"update"`: a navigation to another URL of the route a page is on (a
+  patch: other path parameters, another query) keeps the page's instance
+  and calls `update` —
+  `{"component", "session", "state", "url", "params"}` → `{"state"}` —
+  with the state as the instance had it, its URL-bound fields bound
+  again from the new URL (as for `mount`), and `params` the route's path
+  parameters. A parameter that doesn't convert, or an `err` reply, fails
+  the navigation, and the browser loads the URL. Without the cap the
+  instance is unmounted and mounted afresh.
+- `"resubscribe"`: the results of `event`, `info` and `update` may carry
+  `"subscribe": ["topic", …]`, which replaces the instance's topics (an
+  empty list leaves every one); absent, they stay. Without the cap the
+  engine ignores it, and the topics are those `mount` listed.
+
+```json
+→ {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
+← {"id": 1, "r": {"addr": "127.0.0.1:8000", "caps": ["update", "resubscribe"]}}
+← {"id": 7, "method": "update", "params": {"component": "Feed", "session": "9f…", "state": {"room": "b", "items": […]}, "url": "/feed/b", "params": {"room": "b"}}}
+→ {"id": 7, "r": {"state": {"room": "b", "items": []}, "subscribe": ["feed:b"]}}
+```
 
 ## The protocol, as implemented
 

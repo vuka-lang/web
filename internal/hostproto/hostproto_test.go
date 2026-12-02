@@ -329,7 +329,7 @@ func TestDrain(t *testing.T) {
 func TestBridge(t *testing.T) {
 	f := hosttest.NewFake(hosttest.Behaviors())
 	engineEnd, _ := pair(t, nil, Serve(f))
-	b := Bridge{engineEnd}
+	b := Bridge{C: engineEnd}
 	ctx := context.Background()
 
 	m, err := b.Mount(ctx, host.MountRequest{Component: "Counter", Session: "s1", URL: "/?x=1", State: map[string]any{}})
@@ -427,5 +427,47 @@ func TestWriteErrorKeepsQueuedReplies(t *testing.T) {
 	}
 	if err := c.Notify("late", nil); err == nil {
 		t.Fatal("a write after the failed one succeeded")
+	}
+}
+
+// update over the socket, and results' subscribe kept only for a host
+// declaring resubscribe; a host serving a bridge without update answers
+// it unknown_method.
+func TestBridgeUpdateAndCaps(t *testing.T) {
+	if c := ParseCaps([]string{"resubscribe", "x", "update"}); c != (Caps{Update: true, Resubscribe: true}) || !reflect.DeepEqual(c.List(), []string{"update", "resubscribe"}) {
+		t.Fatalf("caps %+v", c)
+	}
+	if l := ParseCaps(nil).List(); l == nil || len(l) != 0 {
+		t.Fatalf("no caps: %#v", l)
+	}
+	bs := hosttest.Behaviors()
+	item := bs["Item"]
+	item.Update = func(st map[string]any, url string, params map[string]string) (map[string]any, error) {
+		st["seen"] = url + " " + params["id"]
+		return st, nil
+	}
+	item.Topics = func(st map[string]any) []string { return []string{"item"} }
+	bs["Item"] = item
+	f := hosttest.NewFake(bs)
+	engineEnd, _ := pair(t, nil, Serve(f))
+	ctx := context.Background()
+	req := host.UpdateRequest{Component: "Item", Session: "s1", State: map[string]any{"id": 6.0}, URL: "/items/6", Params: map[string]string{"id": "6"}}
+
+	res, err := Bridge{C: engineEnd, Caps: Caps{Update: true, Resubscribe: true}}.Update(ctx, req)
+	if err != nil || !reflect.DeepEqual(res, host.StateResult{State: map[string]any{"id": 6.0, "seen": "/items/6 6"}, Subscribe: []string{"item"}}) {
+		t.Fatalf("update: %+v %v", res, err)
+	}
+	if c := f.CallsOf("update"); len(c) != 1 || !reflect.DeepEqual(c[0].Params, req.Params) || c[0].URL != "/items/6" || c[0].Session != "s1" {
+		t.Fatalf("update call: %+v", c)
+	}
+	res, err = Bridge{C: engineEnd, Caps: Caps{Update: true}}.Update(ctx, req)
+	if err != nil || res.Subscribe != nil {
+		t.Fatalf("update without resubscribe: %+v %v", res, err)
+	}
+
+	v0End, _ := pair(t, nil, Serve(hosttest.WithoutUpdate(f)))
+	var he *host.Error
+	if _, err := (Bridge{C: v0End}).Update(ctx, req); !errors.As(err, &he) || he.Code != "unknown_method" {
+		t.Fatalf("update of a v0 host: %#v", err)
 	}
 }
