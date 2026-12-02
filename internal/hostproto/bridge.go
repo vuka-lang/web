@@ -75,6 +75,11 @@ type Caps struct {
 	// (host.Pushes), which the engine runs in the browser once the reply
 	// is applied.
 	Push bool
+	// FormErrors ("form_errors"): an event's result may carry field
+	// errors ("errors"), which the engine shows on the form that
+	// submitted it until its next submit (vuka-lang/ui#164). Without,
+	// a result's errors are dropped.
+	FormErrors bool
 }
 
 // The caps' names in ready's "caps".
@@ -94,6 +99,7 @@ const (
 	CapContext     = "context"
 	CapKit         = "kit"
 	CapPush        = "push"
+	CapFormErrors  = "form_errors"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -134,6 +140,8 @@ func ParseCaps(names []string) Caps {
 			c.Kit = true
 		case CapPush:
 			c.Push = true
+		case CapFormErrors:
+			c.FormErrors = true
 		}
 	}
 	return c
@@ -190,6 +198,9 @@ func (c Caps) List() []string {
 	if c.Push {
 		out = append(out, CapPush)
 	}
+	if c.FormErrors {
+		out = append(out, CapFormErrors)
+	}
 	return out
 }
 
@@ -238,6 +249,9 @@ func (b Bridge) state(ctx context.Context, method string, req any) (host.StateRe
 	}
 	if !b.Caps.Push {
 		res.Pushes = host.Pushes{}
+	}
+	if !b.Caps.FormErrors {
+		res.Errors = nil
 	}
 	return res, err
 }

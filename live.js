@@ -304,7 +304,9 @@
           break;
         }
         if (b && b.form && !m.error && b.form.isConnected && !b.form.hasAttribute("data-vk-form")) resetSent(b.form, b.shows);
-        if (b && b.form && b.form.isConnected && b.form.hasAttribute("data-vk-form") && !b.aborted) {
+        // a form that was a struct form when sent, and isn't now (a host
+        // form whose errors its reply cleared), follows its reply too
+        if (b && b.form && b.form.isConnected && (b.form.hasAttribute("data-vk-form") || b.vf) && !b.aborted) {
           if (b.reset) b.form.dispatchEvent(new CustomEvent("vkreset", { bubbles: true }));
           else submitted(b.form);
         }
@@ -1288,7 +1290,7 @@
     sentField = f && isField(f) ? { el: f, shows: fieldShows(f), ref: msg.ref, edit: msg.event === "input" || msg.event === "change" } : null;
     if (el && (form || msg.event === "click" || edge(msg.event))) {
       const held = form && msg.event === "submit" && form.hasAttribute("data-vk-form") ? holdForm(form, lastSubmitter) : null;
-      busy.set(msg.ref, { el, form, held, shows: form && form.elements && Array.from(form.elements, (c) => isField(c) ? fieldShows(c) : null) });
+      busy.set(msg.ref, { el, form, held, vf: !!(form && form.hasAttribute("data-vk-form")), shows: form && form.elements && Array.from(form.elements, (c) => isField(c) ? fieldShows(c) : null) });
       el.setAttribute("aria-busy", "true");
     }
     ws.send(JSON.stringify(msg));
