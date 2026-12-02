@@ -86,7 +86,9 @@ func startEngineReady(t *testing.T, h *testHost, cfg Config, params map[string]a
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:0"
 	}
-	cfg.Log = log.New(io.Discard, "", 0)
+	if cfg.Log == nil {
+		cfg.Log = log.New(io.Discard, "", 0)
+	}
 	done, ended := make(chan error, 1), make(chan struct{})
 	go func() { done <- Run(context.Background(), cfg); close(ended) }()
 	var pc *hostproto.Conn
