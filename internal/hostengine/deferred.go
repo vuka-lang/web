@@ -52,3 +52,16 @@ func (l logged) Load(ctx context.Context, req host.LoadRequest) (host.StateResul
 	r, err := load(ctx, l.HostBridge, req)
 	return r, l.note("load "+req.Group+" of", req.Component, err)
 }
+
+// Load passes a load call through a host declaring "session". A load runs
+// off any request, as info does, so its result writes no session.
+func (b visitorBridge) Load(ctx context.Context, req host.LoadRequest) (host.StateResult, error) {
+	res, err := load(ctx, b.HostBridge, req)
+	if err == nil && !res.Session.Empty() {
+		return host.StateResult{}, errLoadWrites
+	}
+	res.Session = nil
+	return res, err
+}
+
+var errLoadWrites = &host.Error{Code: "bad_result", Message: "a load's result writes no session: it runs off the page's requests"}

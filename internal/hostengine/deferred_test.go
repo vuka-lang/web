@@ -284,3 +284,17 @@ func TestEngineDeferredNeedsCap(t *testing.T) {
 		t.Fatal("the engine didn't end")
 	}
 }
+
+// With the session cap the load call passes the engine's visitor bridge.
+func TestEngineDeferredSession(t *testing.T) {
+	h, dh := newDeferHost(t, map[string]time.Duration{"orders": 10 * time.Millisecond, "stats": 10 * time.Millisecond, "alerts": 10 * time.Millisecond})
+	base, _, _, _ := startEngineReady(t, h, Config{Manifest: dashManifestFile(t)}, map[string]any{"caps": []string{"deferred", "session"}})
+	join(t, base, "/")
+	deadline := time.Now().Add(5 * time.Second)
+	for len(dh.spans()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no load reached the host")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
