@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,9 +303,9 @@ func TestEngineEndToEnd(t *testing.T) {
 			t.Fatalf("feed broadcast: %+v", m)
 		}
 	}
-	// each subscribed instance's info, by its own session (one per page:
-	// the transport delivers a broadcast to each connection)
-	if infos := h.CallsOf("info"); len(infos) != 2 || infos[0].Session == infos[1].Session ||
+	// the two pages hold one state under one key (the room): one info
+	// call for both, its result each page's (vuka-lang/web#159)
+	if infos := h.CallsOf("info"); len(infos) != 1 ||
 		infos[0].Topic != "feed" || infos[0].Component != "Feed" || js(infos[0].State) != `{"items":[],"room":"lobby"}` {
 		t.Fatalf("info: %+v", infos)
 	}
@@ -571,5 +572,76 @@ func TestEngineDevLogsErrFrames(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "event Fail of Counter: the host answered handler_failed: the handler raised") {
 		t.Fatalf("log: %s", out.String())
+	}
+}
+
+// A publish to M pages of a keyed component holding one state is one
+// info call, whatever the host's caps: the engine applies its result to
+// every page and each page's patch reaches its socket. A page holding
+// another state is another call, given its own state (vuka-lang/web#159).
+func TestEngineOneInfoPerGroup(t *testing.T) {
+	for _, caps := range [][]string{{"update", "resubscribe"}, nil} {
+		name := "caps"
+		if caps == nil {
+			name = "v0"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newTestHostOf(t, feedBehaviors())
+			params := map[string]any{}
+			if caps != nil {
+				params["caps"] = caps
+			}
+			base, hc, _, _ := startEngineReady(t, h, Config{Manifest: manifestFile(t)}, params)
+			const m = 6
+			var pages []*websocket.Conn
+			var first string
+			for range m {
+				ws, html := join(t, base, "/")
+				pages = append(pages, ws)
+				if first == "" {
+					first = html
+				}
+			}
+			for round, n := range []int{3, 4} {
+				h.Reset()
+				publish(t, hc, "counts", n)
+				want := []string{`<p class="count">3</p>`, `<p class="count">7</p>`}[round]
+				for i, ws := range pages {
+					if msg := must(t, ws); msg.Type != live.PatchMsg || msg.Error != "" || len(msg.Updates) != 1 || !strings.Contains(msg.Updates[0].HTML, want) {
+						t.Fatalf("round %d: page %d got %+v", round, i, msg)
+					}
+				}
+				if infos := h.CallsOf("info"); len(infos) != 1 || infos[0].Topic != "counts" || js(infos[0].Data) != js(n) {
+					t.Fatalf("round %d: %d info calls for %d pages: %+v", round, len(infos), m, infos)
+				}
+			}
+
+			// one page's own event: its state is another, and so is its call
+			id := instanceID(t, first)
+			send(t, pages[0], map[string]any{"type": "event", "ref": 2, "target": id + ":Inc", "event": "click"})
+			if msg := must(t, pages[0]); msg.Error != "" {
+				t.Fatalf("Inc: %+v", msg)
+			}
+			h.Reset()
+			publish(t, hc, "counts", 1)
+			for i, ws := range pages {
+				want := `<p class="count">8</p>`
+				if i == 0 {
+					want = `<p class="count">9</p>`
+				}
+				if msg := must(t, ws); len(msg.Updates) != 1 || !strings.Contains(msg.Updates[0].HTML, want) {
+					t.Fatalf("after Inc: page %d got %+v", i, msg)
+				}
+			}
+			infos := h.CallsOf("info")
+			if len(infos) != 2 {
+				t.Fatalf("after Inc: %d info calls: %+v", len(infos), infos)
+			}
+			got := []string{js(infos[0].State), js(infos[1].State)}
+			slices.Sort(got)
+			if !reflect.DeepEqual(got, []string{`{"count":7}`, `{"count":8}`}) {
+				t.Fatalf("after Inc: states %v", got)
+			}
+		})
 	}
 }
