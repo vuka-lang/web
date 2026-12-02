@@ -63,6 +63,9 @@ type Caps struct {
 	// manifest's template variables — which a manifest declaring any
 	// needs. The engine's built-in variables need no host and no cap.
 	Context bool
+	// Bind ("bind"): the host answers the change call, which a manifest
+	// whose components declare on_change needs (bind.go).
+	Bind bool
 }
 
 // The caps' names in ready's "caps".
@@ -114,6 +117,8 @@ func ParseCaps(names []string) Caps {
 			c.Config = true
 		case CapContext:
 			c.Context = true
+		case CapBind:
+			c.Bind = true
 		}
 	}
 	return c
@@ -160,6 +165,9 @@ func (c Caps) List() []string {
 	}
 	if c.Context {
 		out = append(out, CapContext)
+	}
+	if c.Bind {
+		out = append(out, CapBind)
 	}
 	return out
 }
@@ -298,6 +306,10 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return cb.Context(ctx, req)
+		case "change":
+			if r, ok, err := serveChange(ctx, b, params); ok { // bind.go
+				return r, err
+			}
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {
