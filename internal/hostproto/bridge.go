@@ -29,6 +29,9 @@ type Caps struct {
 	// routes' chains. The engine takes a manifest's layouts whatever the
 	// caps; the cap tells a host whether the engine knows them.
 	Layouts bool
+	// Deferred ("deferred"): the host answers the load call, which a
+	// manifest whose components defer groups needs (vuka-lang/web#185).
+	Deferred bool
 }
 
 // The caps' names in ready's "caps".
@@ -38,6 +41,7 @@ const (
 	CapEndpoints   = "endpoints"
 	CapGuards      = "guards"
 	CapLayouts     = "layouts"
+	CapDeferred    = "deferred"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -56,6 +60,8 @@ func ParseCaps(names []string) Caps {
 			c.Guards = true
 		case CapLayouts:
 			c.Layouts = true
+		case CapDeferred:
+			c.Deferred = true
 		}
 	}
 	return c
@@ -78,6 +84,9 @@ func (c Caps) List() []string {
 	}
 	if c.Layouts {
 		out = append(out, CapLayouts)
+	}
+	if c.Deferred {
+		out = append(out, CapDeferred)
 	}
 	return out
 }
@@ -197,6 +206,16 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return gb.Guard(ctx, req)
+		case "load":
+			lb, ok := b.(host.LoadBridge)
+			if !ok {
+				break
+			}
+			var req host.LoadRequest
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return lb.Load(ctx, req)
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {
