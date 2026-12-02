@@ -7,13 +7,67 @@ import (
 	"github.com/vuka-lang/ui/v2/live/host"
 )
 
-// Bridge is the engine's calls of its host over c: host components'
-// mount, event and info as calls, each waiting for its reply, and unmount
-// sent without waiting (the protocol makes it fire-and-forget, and a
-// session calls it holding its lock).
-type Bridge struct{ C *Conn }
+// Caps are the protocol's optional parts a host takes: what it lists in
+// ready's "caps". Without them the engine keeps protocol v0's behaviour —
+// a patch to another URL of a page's route mounts afresh, and a page's
+// topics are those its mount listed — so a host predating them works as
+// it did.
+type Caps struct {
+	// Update ("update"): the host answers the update call, and a patch to
+	// another URL of an instance's route keeps it.
+	Update bool
+	// Resubscribe ("resubscribe"): results of event, info and update may
+	// list the instance's topics ("subscribe"), replacing them.
+	Resubscribe bool
+}
 
-var _ host.HostBridge = Bridge{}
+// The caps' names in ready's "caps".
+const (
+	CapUpdate      = "update"
+	CapResubscribe = "resubscribe"
+)
+
+// ParseCaps is the caps a list names; names it doesn't know are left out
+// (a newer host's, which this engine doesn't use).
+func ParseCaps(names []string) Caps {
+	var c Caps
+	for _, n := range names {
+		switch n {
+		case CapUpdate:
+			c.Update = true
+		case CapResubscribe:
+			c.Resubscribe = true
+		}
+	}
+	return c
+}
+
+// List is the caps' names, in the protocol's order; never nil.
+func (c Caps) List() []string {
+	out := []string{}
+	if c.Update {
+		out = append(out, CapUpdate)
+	}
+	if c.Resubscribe {
+		out = append(out, CapResubscribe)
+	}
+	return out
+}
+
+// Bridge is the engine's calls of its host over c: host components'
+// mount, event, info and update as calls, each waiting for its reply, and
+// unmount sent without waiting (the protocol makes it fire-and-forget,
+// and a session calls it holding its lock). Caps are what the host
+// declared: a result's "subscribe" is dropped from a host that didn't
+// declare resubscribe. Whether update is called is the bridge's user's to
+// decide, by passing a host.UpdateBridge or not (the engine passes one
+// only for a host declaring update).
+type Bridge struct {
+	C    *Conn
+	Caps Caps
+}
+
+var _ host.UpdateBridge = Bridge{}
 
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
 	var res host.MountResult
@@ -22,14 +76,23 @@ func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountRes
 }
 
 func (b Bridge) Event(ctx context.Context, req host.EventRequest) (host.StateResult, error) {
-	var res host.StateResult
-	err := b.C.Call(ctx, "event", req, &res)
-	return res, err
+	return b.state(ctx, "event", req)
 }
 
 func (b Bridge) Info(ctx context.Context, req host.InfoRequest) (host.StateResult, error) {
+	return b.state(ctx, "info", req)
+}
+
+func (b Bridge) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
+	return b.state(ctx, "update", req)
+}
+
+func (b Bridge) state(ctx context.Context, method string, req any) (host.StateResult, error) {
 	var res host.StateResult
-	err := b.C.Call(ctx, "info", req, &res)
+	err := b.C.Call(ctx, method, req, &res)
+	if !b.Caps.Resubscribe {
+		res.Subscribe = nil
+	}
 	return res, err
 }
 
@@ -41,8 +104,9 @@ func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
 }
 
 // Serve is the host's side of b's calls: a Handler answering mount,
-// event, info and unmount by calling b — what a host written in Go
-// (tests, an in-process host) serves over a Conn.
+// event, info and unmount by calling b, and update when b is a
+// host.UpdateBridge — what a host written in Go (tests, an in-process
+// host) serves over a Conn.
 func Serve(b host.HostBridge) Handler {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
@@ -64,6 +128,16 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return b.Info(ctx, req)
+		case "update":
+			ub, ok := b.(host.UpdateBridge)
+			if !ok {
+				break
+			}
+			var req host.UpdateRequest
+			if err := unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return ub.Update(ctx, req)
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

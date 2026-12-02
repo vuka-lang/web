@@ -26,6 +26,7 @@ import (
 	"github.com/vuka-lang/ui/v2/live/host"
 	"github.com/vuka-lang/web/v2"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
+	"github.com/vuka-lang/web/v2/internal/joinhook"
 )
 
 // Config is what the engine runs with: cmd/vuka-engine's flags.
@@ -45,13 +46,18 @@ type Config struct {
 	DialTimeout, ReadyTimeout, ShutdownTimeout time.Duration
 }
 
-// ready's params and result.
+// ready's params and result. caps are the protocol's optional parts the
+// host takes (hostproto.Caps); the reply lists those of them the engine
+// uses, so a host can tell an engine that predates them (no caps in the
+// reply) from one that doesn't.
 type readyParams struct {
 	Manifest json.RawMessage `json:"manifest"`
+	Caps     []string        `json:"caps"`
 }
 
 type readyResult struct {
-	Addr string `json:"addr"`
+	Addr string   `json:"addr"`
+	Caps []string `json:"caps"`
 }
 
 // publish's params.
@@ -62,11 +68,13 @@ type publishParams struct {
 
 type readyCall struct {
 	params json.RawMessage
+	caps   hostproto.Caps
 	answer chan readyAnswer
 }
 
 type readyAnswer struct {
 	addr string
+	caps hostproto.Caps
 	err  error
 }
 
@@ -123,7 +131,7 @@ func Run(ctx context.Context, cfg Config) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	srv, ln, err := e.start(ctx, conn, file, rc.params)
+	srv, ln, err := e.start(ctx, conn, file, rc.params, rc.caps)
 	if err != nil {
 		rc.answer <- readyAnswer{err: err}
 		dctx, done := context.WithTimeout(context.Background(), time.Second)
@@ -133,7 +141,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	rc.answer <- readyAnswer{addr: ln.Addr().String()}
+	rc.answer <- readyAnswer{addr: ln.Addr().String(), caps: rc.caps}
 	e.logf("serving %s on %s", e.name, ln.Addr())
 
 	var stopped chan struct{}
@@ -199,7 +207,7 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		rc := readyCall{params: p.Manifest, answer: make(chan readyAnswer, 1)}
+		rc := readyCall{params: p.Manifest, caps: hostproto.ParseCaps(p.Caps), answer: make(chan readyAnswer, 1)}
 		select {
 		case e.ready <- rc:
 		case <-ctx.Done():
@@ -209,7 +217,7 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if a.err != nil {
 			return nil, &host.Error{Code: "ready_failed", Message: a.err.Error()}
 		}
-		return readyResult{Addr: a.addr}, nil
+		return readyResult{Addr: a.addr, Caps: a.caps.List()}, nil
 	case "publish":
 		app := e.app.Load()
 		if app == nil {
@@ -256,16 +264,21 @@ func decodeParams(params json.RawMessage, v any) error {
 }
 
 // start builds the host's app from its manifest and listens on the
-// address: what ready answers.
-func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromReady json.RawMessage) (*http.Server, net.Listener, error) {
+// address: what ready answers. The host's components are bridged to it
+// with the caps it declared: an UpdateBridge only for a host taking
+// update, so that without it a patch mounts afresh.
+func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromReady json.RawMessage, caps hostproto.Caps) (*http.Server, net.Listener, error) {
 	m, err := manifest(file, fromReady)
 	if err != nil {
 		return nil, nil, err
 	}
-	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn}, live: map[string]bool{}}
+	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]bool{}}
 	var bridge host.HostBridge = e.mounted
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
+	}
+	if !caps.Update {
+		bridge = v0{bridge}
 	}
 	e.name = m.Name
 	app, err := NewApp(m, bridge)
@@ -336,18 +349,26 @@ func sameJSON(a, b []byte) (bool, error) {
 // NewApp is the web app serving m's routes, its components bridged by b:
 // each route a GET page whose render is the route's component, routed,
 // in a bare HTML document — served, joined and broadcast to as any page.
+// When b takes update (host.UpdateBridge) a page's tag takes a patch
+// (host.URLPatch): a navigation to another URL of its route keeps the
+// instance and updates it; otherwise every navigation mounts afresh.
 func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, error) {
 	ha, err := host.NewApp(m, b)
 	if err != nil {
 		return nil, err
 	}
+	_, updates := b.(host.UpdateBridge)
 	app := web.New(append([]web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}, opts...)...)
 	for _, r := range m.Routes {
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
 		title := m.Name
-		app.Get(muxPattern(r.Path), func(context.Context) ui.Node {
+		app.Get(muxPattern(r.Path), func(ctx context.Context) ui.Node {
 			tag := &ui.ComponentNode{Site: site, Props: host.New(c, b), Routed: true}
+			if u := ui.PageURL(ctx); updates && u != nil {
+				_, params, _ := ha.Match(u.Path)
+				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
+			}
 			return document(title, tag)
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
@@ -375,6 +396,20 @@ func document(title string, page ui.Node) ui.Node {
 		ui.El("body", nil, page))
 }
 
+// v0 is a bridge as protocol v0 has it, whatever the one inside takes:
+// no update.
+type v0 struct{ host.HostBridge }
+
+// update is b's update call: b must be an UpdateBridge, as the bridges
+// wrapping another are only when it is.
+func update(ctx context.Context, b host.HostBridge, req host.UpdateRequest) (host.StateResult, error) {
+	ub, ok := b.(host.UpdateBridge)
+	if !ok {
+		return host.StateResult{}, &host.Error{Code: "unknown_method", Message: "the host takes no update"}
+	}
+	return ub.Update(ctx, req)
+}
+
 // tracker is a bridge keeping the sessions mounted in the host and not
 // unmounted yet.
 type tracker struct {
@@ -392,6 +427,10 @@ func (t *tracker) Mount(ctx context.Context, req host.MountRequest) (host.MountR
 		t.mu.Unlock()
 	}
 	return r, err
+}
+
+func (t *tracker) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
+	return update(ctx, t.HostBridge, req)
 }
 
 func (t *tracker) Unmount(ctx context.Context, req host.UnmountRequest) error {
@@ -461,4 +500,9 @@ func (l logged) Event(ctx context.Context, req host.EventRequest) (host.StateRes
 func (l logged) Info(ctx context.Context, req host.InfoRequest) (host.StateResult, error) {
 	r, err := l.HostBridge.Info(ctx, req)
 	return r, l.note("info "+req.Topic+" to", req.Component, err)
+}
+
+func (l logged) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
+	r, err := update(ctx, l.HostBridge, req)
+	return r, l.note("update", req.Component, err)
 }

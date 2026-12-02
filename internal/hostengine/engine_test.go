@@ -35,12 +35,18 @@ type testHost struct {
 
 func newTestHost(t *testing.T) *testHost {
 	t.Helper()
+	return newTestHostOf(t, hosttest.Behaviors())
+}
+
+// newTestHostOf is a test host running the behaviors bs.
+func newTestHostOf(t *testing.T, bs map[string]hosttest.Behavior) *testHost {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "vke") // short: a socket path has a length limit
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	h := &testHost{Fake: hosttest.NewFake(hosttest.Behaviors()), sock: filepath.Join(dir, "host.sock"), conn: make(chan *hostproto.Conn, 1)}
+	h := &testHost{Fake: hosttest.NewFake(bs), sock: filepath.Join(dir, "host.sock"), conn: make(chan *hostproto.Conn, 1)}
 	ln, err := net.Listen("unix", h.sock)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +69,18 @@ func newTestHost(t *testing.T) *testHost {
 // end of the socket; the run's error arrives on the channel.
 func startEngine(t *testing.T, h *testHost, cfg Config, readyManifest json.RawMessage) (string, *hostproto.Conn, chan error) {
 	t.Helper()
+	params := map[string]any{}
+	if readyManifest != nil {
+		params["manifest"] = readyManifest
+	}
+	base, pc, done, _ := startEngineReady(t, h, cfg, params)
+	return base, pc, done
+}
+
+// startEngineReady is startEngine sending ready with params, returning
+// ready's result too.
+func startEngineReady(t *testing.T, h *testHost, cfg Config, params map[string]any) (string, *hostproto.Conn, chan error, readyResult) {
+	t.Helper()
 	cfg.HostSock = h.sock
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:0"
@@ -78,11 +96,7 @@ func startEngine(t *testing.T, h *testHost, cfg Config, readyManifest json.RawMe
 	case <-time.After(10 * time.Second):
 		t.Fatal("the engine never connected")
 	}
-	var res struct{ Addr string }
-	params := map[string]any{}
-	if readyManifest != nil {
-		params["manifest"] = readyManifest
-	}
+	var res readyResult
 	if err := pc.Call(context.Background(), "ready", params, &res); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
@@ -97,7 +111,7 @@ func startEngine(t *testing.T, h *testHost, cfg Config, readyManifest json.RawMe
 			t.Error("the engine didn't end with its socket")
 		}
 	})
-	return "http://" + res.Addr, pc, done
+	return "http://" + res.Addr, pc, done, res
 }
 
 func manifestFile(t *testing.T) string {
