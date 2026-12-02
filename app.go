@@ -58,6 +58,7 @@ type App struct {
 	csrfBypass     []string     // CSRFBypass's patterns
 	formStore      ui.FormStore // FormStore's; nil: ui's, in memory
 	fileStore      ui.FileStore // FileStore's; nil: ui's, a directory of this machine
+	hostUploads    http.Handler // a host engine's upload route (internal/uploadhook); nil: ui.File's
 	sessionCookies []string     // SessionCookies'
 	cors           []*corsRule  // CORS's
 	tokenOnly      []string     // TokenOnly's prefixes
@@ -102,6 +103,8 @@ type App struct {
 	noCSS     bool
 	cssSource string      // web.Tailwind's path, for the vuka command
 	cssFile   string      // a stylesheet kept built elsewhere (csshook.File)
+	islands   string      // islands kept built elsewhere (islandhook.Dir)
+	placed    []string    // the islands its pages place, which they must have
 	css       *stylesheet // nil: pages link no stylesheet
 	assets    *assetSet   // nil: no compiled styles or scripts
 
@@ -124,6 +127,7 @@ type App struct {
 	personalPkgs []string
 	vars         *varSet // nil: no context processors
 	joinMessages msgStash
+	errorPages   func(*http.Request, *Error) ui.Node // ErrorPages'
 
 	once    sync.Once
 	handler http.Handler
@@ -555,6 +559,7 @@ func (a *App) build() (http.Handler, error) {
 		}
 		h = newSlashes(h, served, targets)
 	}
+	h = a.notFoundPages(h)
 	h = a.pickParts(h) // inside the app's middleware, which says who the visitor is
 	h = a.csrfProtect(h)
 	for i := len(a.mw) - 1; i >= 0; i-- {

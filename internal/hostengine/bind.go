@@ -44,3 +44,10 @@ func (l logged) Change(ctx context.Context, req host.ChangeRequest) (host.StateR
 	r, err := change(ctx, l.HostBridge, req)
 	return r, l.note("change", req.Component, err)
 }
+
+// Change passes a change call through a host declaring "session"; a
+// result's session writes apply as an event's do.
+func (b visitorBridge) Change(ctx context.Context, req host.ChangeRequest) (host.StateResult, error) {
+	res, err := change(ctx, b.HostBridge, req)
+	return b.wrote(ctx, res, err)
+}

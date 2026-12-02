@@ -162,6 +162,23 @@ func TestEngineBindOnChange(t *testing.T) {
 	}
 }
 
+// With the session cap the change call passes through the engine's
+// visitor bridge too.
+func TestEngineBindOnChangeSession(t *testing.T) {
+	h, mf := searchHost(t, true)
+	base, _, _, _ := startEngineReady(t, h, Config{Manifest: mf}, map[string]any{"caps": []string{"update", "resubscribe", "bind", "session"}})
+	ws, html := join(t, base, "/")
+	id := instanceID(t, html)
+	h.Reset()
+	send(t, ws, map[string]any{"type": "event", "ref": 2, "target": id + ":vkbind.q", "event": "input", "value": "ap"})
+	if m := must(t, ws); m.Error != "" || !strings.Contains(m.Updates[0].HTML, "<ul><li>apple</li><li>apricot</li></ul>") {
+		t.Fatalf("write: %+v", m)
+	}
+	if calls := h.CallsOf("change"); len(calls) != 1 {
+		t.Fatalf("change calls %s", methodsOf(h))
+	}
+}
+
 // A manifest declaring on_change from a host without the cap fails ready.
 func TestEngineBindNeedsCap(t *testing.T) {
 	h, mf := searchHost(t, true)
