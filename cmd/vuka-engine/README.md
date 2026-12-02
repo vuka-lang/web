@@ -22,7 +22,9 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 |---|---|
 | `--host-sock <path>` | the unix socket the host listens on (required) |
 | `--manifest <path>` | the component manifest: routes, components (with their template IR), state fields, events, broadcast keys. Without it, `ready`'s params carry it |
-| `--addr <addr>` | where to serve; default `:` + `$PORT`, else `:8080`. `127.0.0.1:0` picks a free port, which `ready`'s reply names |
+| `--addr <addr>` | where to serve; default the app's `[server] addr` (see [The app's configuration](#the-apps-configuration)), else `:` + `$PORT`, else `:8080`. `127.0.0.1:0` picks a free port, which `ready`'s reply names |
+| `--config <file>` | an override file of the app's configuration, as a Go app's `--config` (`VUKA_CONFIG` too); one dash or two, `--config=file` too |
+| `--config-dump` | at `ready`, print the app's effective configuration (every key, its value, layer and source) on stdout and exit: status 0, or 1 with the errors on stderr |
 | `--secure-cookie` | the visitor's session cookie (the `"session"` cap) is `Secure` on every response, not only HTTPS ones: for TLS ending at a proxy that doesn't send `X-Forwarded-Proto: https` |
 | `--dev` | development (`VUKA_DEV=1` for the web app): internal errors in responses, the readable runtime, the toolbar, and each `err` frame the host answers with logged with its code and message |
 
@@ -243,6 +245,50 @@ reads it in the calls' `"visitor"` and writes it through results'
      "session": {"set": {"user_id": 7}, "cycle": true}}}
 ```
 
+### The app's configuration
+
+A host app reads `vuka.toml` and the environment as a Go app does
+(`web/config`): the engine resolves every layer and hands the host the
+values, so the precedence rules, the conversions and the errors are one
+implementation. The manifest declares:
+
+- `"config"`: the app's tables, `[{"section": "pay", "fields": {"retries":
+  "int", "timeout": "duration", "smtp.host": "string"}, "defaults":
+  {"retries": 3, "timeout": "30s"}, "from": "app.py:12"}]` — a Go app's
+  `config.Section`, its struct spelled as fields. Kinds are `string`,
+  `int`, `float`, `bool`, `duration`, `any`, a list of one (`[]int`) or a
+  table of one (`map[string]int`); a dotted field is a sub-table's key.
+  Defaults are written as a file writes them (a duration as `"30s"`);
+  `from` is what errors and the dump name as the declaration.
+- `"config_file"`: the project's `vuka.toml` (absolute, or relative to the
+  engine's working directory) — the base layer, as a Go module's file is
+  under `vuka run`. Nothing is read beside the engine's binary.
+
+With either, or the `"config"` cap, the engine resolves at `ready`, before
+serving: each key from its environment variable (`pay.retries` is
+`PAY_RETRIES`), the env files a top-level `dotenv` names, the `--config`
+file, the project file, then the default. A key of a declared table no
+field takes, a value that doesn't convert, and a default that doesn't,
+fail `ready` (`ready_failed`) with web/config's messages, each with its
+file and line or variable, never the value. `[db]` in a host app's files
+fails `ready` too: it is the Go build's. `server.addr`, when set, is where
+the engine listens without `--addr`; `$PORT` wins over a file's value, not
+over `SERVER_ADDR`.
+
+With the `"config"` cap, `ready`'s reply carries the values, by section and
+field (a sub-table's nested), a duration as a number of seconds, and the
+host may call `config` for any key:
+
+```json
+← {"id": 1, "r": {"addr": "127.0.0.1:8000", "caps": ["config"],
+     "config": {"pay": {"retries": 5, "timeout": 30, "smtp": {"host": "mail"}}}}}
+→ {"id": 4, "method": "config", "params": {"key": "feature.beta", "kind": "bool"}}
+← {"id": 4, "r": {"value": true, "layer": "env", "from": "FEATURE_BETA"}}
+```
+
+An unset key's result is `{}`; a value that doesn't convert is an `err`
+reply, `bad_value`, naming where it was set.
+
 ## The protocol, as implemented
 
 Frames are a 4-byte big-endian length and one JSON object (at most
@@ -252,6 +298,7 @@ its own requests, so a frame with `method` is the peer's request and one
 without is a reply to one of the receiver's. Replies may arrive in any
 order; a frame that breaks the framing closes the connection.
 
-The engine's `err` codes for the host's requests: `not_ready` (`publish`
-or `stop` before `ready` was answered), `already_ready`, `stopping`,
-`bad_params`, `ready_failed`, `unknown_method`.
+The engine's `err` codes for the host's requests: `not_ready` (`publish`,
+`config` or `stop` before `ready` was answered), `already_ready`,
+`stopping`, `bad_params`, `bad_value` (`config`), `ready_failed`,
+`unknown_method`.

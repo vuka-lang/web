@@ -66,6 +66,9 @@ type readyParams struct {
 type readyResult struct {
 	Addr string   `json:"addr"`
 	Caps []string `json:"caps"`
+	// Config is the app's configuration, resolved (config.go): with the
+	// config cap.
+	Config map[string]any `json:"config,omitempty"`
 }
 
 // publish's params.
@@ -81,9 +84,10 @@ type readyCall struct {
 }
 
 type readyAnswer struct {
-	addr string
-	caps hostproto.Caps
-	err  error
+	addr   string
+	caps   hostproto.Caps
+	config map[string]any
+	err    error
 }
 
 // engine is one run's state, shared by the run and its host's requests.
@@ -97,6 +101,7 @@ type engine struct {
 	app      atomic.Pointer[web.App]
 	name     string                       // the manifest's, once ready
 	mounted  *tracker                     // the instances mounted in the host, once ready
+	config   map[string]any               // the app's configuration, resolved at ready (config.go)
 	uploads  atomic.Pointer[host.Uploads] // the app's upload fields' files, once ready
 	inflight inflight                     // the HTTP requests being served
 	conns    conns                        // the HTTP connections, by state
@@ -152,7 +157,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	rc.answer <- readyAnswer{addr: ln.Addr().String(), caps: rc.caps}
+	rc.answer <- readyAnswer{addr: ln.Addr().String(), caps: rc.caps, config: e.config}
 	e.logf("serving %s on %s", e.name, ln.Addr())
 
 	var stopped chan struct{}
@@ -485,7 +490,14 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if a.err != nil {
 			return nil, &host.Error{Code: "ready_failed", Message: a.err.Error()}
 		}
-		return readyResult{Addr: a.addr, Caps: a.caps.List()}, nil
+		res := readyResult{Addr: a.addr, Caps: a.caps.List()}
+		if a.caps.Config {
+			res.Config = a.config
+			if res.Config == nil {
+				res.Config = map[string]any{}
+			}
+		}
+		return res, nil
 	case "publish":
 		app := e.app.Load()
 		if app == nil {
@@ -502,6 +514,11 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return nil, nil
+	case "config":
+		if e.app.Load() == nil {
+			return nil, &host.Error{Code: "not_ready", Message: "config before ready was answered"}
+		}
+		return configCall(ctx, params)
 	case "read_upload":
 		ups := e.uploads.Load()
 		if ups == nil {
@@ -556,6 +573,19 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if f, ok := uploadField(m); ok && !caps.Uploads {
 		return nil, nil, fmt.Errorf("the manifest's %s is an upload field, and the host didn't declare the %q cap: a host reading its files with read_upload lists it in ready's caps", f, hostproto.CapUploads)
 	}
+	addr := e.cfg.Addr
+	if hosted(m, caps) {
+		// the app's configuration first, as a Go app's Build boots it
+		// before serving; --config-dump prints it and exits here
+		if e.config, err = resolveConfig(m); err != nil {
+			return nil, nil, err
+		}
+		if addr == "" {
+			if addr, err = configAddr(); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
 	var opts []web.Option
@@ -578,7 +608,6 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err := app.Start(ctx); err != nil {
 		return nil, nil, err
 	}
-	addr := e.cfg.Addr
 	if addr == "" {
 		addr = ":8080"
 		if p := os.Getenv("PORT"); p != "" {
