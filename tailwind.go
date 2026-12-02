@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/vuka-lang/web/v2/internal/csshook"
 )
 
 // The app's stylesheet: Tailwind CSS the vuka command builds from the
@@ -52,6 +55,12 @@ func Tailwind(path string) Option {
 	return OptionFunc(func(a *App) { a.noCSS, a.cssSource = false, path })
 }
 
+func init() {
+	csshook.File = func(path string) any {
+		return OptionFunc(func(a *App) { a.noCSS, a.cssFile = false, path })
+	}
+}
+
 // stylesheet is a stylesheet's current content and tag (a hash of it).
 type stylesheet struct {
 	file string // a file re-read when it changes (development); else fixed
@@ -76,11 +85,23 @@ func cssTag(css []byte) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:6])
 }
 
-// appCSS is the app's stylesheet: the file vuka run (or Dev's Tailwind)
-// keeps built, else the one registered, else none.
+// appCSS is the app's stylesheet: a file kept built elsewhere (csshook.File,
+// a host's), else the file vuka run (or Dev's Tailwind) keeps built, else
+// the one registered, else none.
 func (a *App) appCSS() *stylesheet {
 	if a.noCSS {
 		return nil
+	}
+	if a.cssFile != "" {
+		if a.dev {
+			return &stylesheet{file: a.cssFile, dev: true}
+		}
+		css, err := os.ReadFile(a.cssFile)
+		if err != nil {
+			a.c.errs = append(a.c.errs, fmt.Errorf("web: the app's stylesheet: %w", err))
+			return nil
+		}
+		return newStylesheet(rewriteCSS(css, cssPath))
 	}
 	f := os.Getenv(CSSEnv)
 	if a.tools != nil && a.tools.css != "" {

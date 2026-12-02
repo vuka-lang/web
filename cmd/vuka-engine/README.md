@@ -154,6 +154,23 @@ Each hit is one `request` call:
   browser's cross-site POST, PUT, PATCH or DELETE (scripts and servers
   that send no Origin pass).
 
+### The stylesheet
+
+The manifest's `"css"`, when present, is the path of the app's stylesheet,
+a file the host keeps built (the Python SDK with `vuka css`): absolute, or
+relative to the engine's working directory. Every page links it as a Go
+app's pages link theirs:
+
+- Without `--dev` the engine reads it once, at `ready` (a missing file
+  fails `ready`), and pages link `/_vuka/app.css?v=<tag>`, served
+  immutable by that tag and revalidated by its ETag without it.
+- With `--dev` the file is re-read when it changes, as `vuka run`'s is:
+  pages inline it, and open pages swap it in when it changes, without a
+  reload. A host rebuilding it needs no new manifest.
+
+Without the key pages link no stylesheet. Files the stylesheet references
+with `url()` aren't served by the engine yet.
+
 ## The protocol, as implemented
 
 Frames are a 4-byte big-endian length and one JSON object (at most
