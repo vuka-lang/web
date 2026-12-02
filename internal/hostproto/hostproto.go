@@ -142,7 +142,8 @@ type Conn struct {
 	rw      io.ReadWriteCloser
 	handler Handler
 
-	wmu sync.Mutex // one frame written at a time
+	wmu  sync.Mutex // one frame written at a time
+	werr error      // guarded by wmu: the write that failed, failing every later one
 
 	mu      sync.Mutex
 	next    uint64
@@ -316,12 +317,20 @@ func asError(err error) *host.Error {
 	return &host.Error{Code: "internal", Message: err.Error()}
 }
 
+// write writes one frame. A failed write breaks writing only: later
+// writes fail with its error, but the connection stays open for reading,
+// so replies the peer sent before it went away still reach their calls —
+// the calls waiting fail when the reader reaches the end of what was
+// sent, not before.
 func (c *Conn) write(f Frame) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	if c.werr != nil {
+		return c.werr
+	}
 	if err := WriteFrame(c.rw, f); err != nil {
 		if !errors.Is(err, ErrFrame) {
-			c.shut(err)
+			c.werr = err
 		}
 		return err
 	}

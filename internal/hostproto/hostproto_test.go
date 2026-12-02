@@ -373,3 +373,59 @@ func TestBridge(t *testing.T) {
 		t.Fatalf("unmount call: %+v", c)
 	}
 }
+
+// goneRW is a peer that went away after sending: its frames are still to
+// be read, every write fails (EPIPE), and reads after the first wait for
+// a write to have failed.
+type goneRW struct {
+	frames [][]byte
+	failed chan struct{}
+	once   sync.Once
+}
+
+func (g *goneRW) Read(p []byte) (int, error) {
+	if len(g.frames) == 0 {
+		return 0, io.EOF
+	}
+	if len(g.frames) == 1 {
+		<-g.failed // the last frame is read only after a write failed
+	}
+	n := copy(p, g.frames[0])
+	if g.frames[0] = g.frames[0][n:]; len(g.frames[0]) == 0 {
+		g.frames = g.frames[1:]
+	}
+	return n, nil
+}
+
+func (g *goneRW) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"method"`)) {
+		return len(p), nil // the call's own request went out before the peer left
+	}
+	g.once.Do(func() { close(g.failed) })
+	return 0, errors.New("write: broken pipe")
+}
+
+func (g *goneRW) Close() error { return nil }
+
+// A failed write — answering the peer's request after it closed — doesn't
+// fail the calls waiting: their replies, sent before the peer went away,
+// are still read (the race a host saw between stop's reply and the
+// engine's close, answering its unmount).
+func TestWriteErrorKeepsQueuedReplies(t *testing.T) {
+	g := &goneRW{failed: make(chan struct{}), frames: [][]byte{
+		raw(`{"id":1,"method":"unmount","params":{}}`), // the peer's request, answered into a closed socket
+		raw(`{"id":1,"r":{"ok":true}}`),                // the reply to our call, already sent
+	}}
+	c := New(g, func(context.Context, string, json.RawMessage) (any, error) { return nil, nil })
+	var r struct{ OK bool }
+	if err := c.Call(context.Background(), "stop", nil, &r); err != nil || !r.OK {
+		t.Fatalf("stop: %v %+v", err, r)
+	}
+	<-c.Done()
+	if !errors.Is(c.Err(), io.EOF) {
+		t.Fatalf("why: %v", c.Err())
+	}
+	if err := c.Notify("late", nil); err == nil {
+		t.Fatal("a write after the failed one succeeded")
+	}
+}
