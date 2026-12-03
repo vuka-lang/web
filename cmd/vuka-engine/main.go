@@ -17,6 +17,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/vuka-lang/web/v2/internal/hostengine"
@@ -33,8 +34,15 @@ func run(args []string) int {
 	fs.StringVar(&cfg.Manifest, "manifest", "", "the `path` of the host's component manifest; without it, ready's params carry it")
 	fs.StringVar(&cfg.Addr, "addr", "", "the `address` to serve on (default \":\" + $PORT, else \":8080\")")
 	fs.BoolVar(&cfg.Dev, "dev", false, "development: internal errors in responses, the host's err frames logged")
+	fs.BoolVar(&cfg.SecureCookie, "secure-cookie", false, "the visitor's session cookie is Secure on every response, not only HTTPS ones (TLS ending at a proxy)")
+	showVersion := fs.Bool("version", false, "print the engine's version (the web module's it was built from) and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *showVersion {
+		bi, _ := debug.ReadBuildInfo()
+		fmt.Println("vuka-engine", engineVersion(bi))
+		return 0
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "vuka-engine: unexpected arguments %q\n", fs.Args())
@@ -56,4 +64,32 @@ func run(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// webModule is the module the engine is part of; its version is the
+// engine's, the one vuka version compares with its own set.
+const webModule = "github.com/vuka-lang/web/v2"
+
+// engineVersion is the version of the web module bi was built from: the
+// main module's (go install …/cmd/vuka-engine@v), else the dependency's
+// (built in another module, as a host SDK's wheel or vuka upgrade -self
+// main builds it); "(devel)" when unknown.
+func engineVersion(bi *debug.BuildInfo) string {
+	if bi == nil {
+		return "(devel)"
+	}
+	if bi.Main.Path != webModule {
+		for _, d := range bi.Deps {
+			if d.Path == webModule {
+				if d.Replace != nil && d.Replace.Version != "" {
+					return d.Replace.Version
+				}
+				return d.Version
+			}
+		}
+	}
+	if bi.Main.Version == "" {
+		return "(devel)"
+	}
+	return bi.Main.Version
 }

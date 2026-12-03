@@ -171,6 +171,9 @@ type assetSet struct {
 }
 
 func (a *App) appAssets() *assetSet {
+	if a.islands != "" {
+		return a.keptIslands()
+	}
 	if d := os.Getenv(AssetsEnv); d != "" {
 		s := &assetSet{dir: d}
 		s.current()

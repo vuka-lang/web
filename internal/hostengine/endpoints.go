@@ -62,8 +62,8 @@ func registerEndpoints(app *web.App, m *host.Manifest, b host.HostBridge) {
 	rb, _ := b.(host.RequestBridge)
 	for _, ep := range m.Endpoints {
 		ep := ep
-		app.Handle(ep.Method, muxPattern(ep.Path), func(w http.ResponseWriter, r *http.Request) error {
-			return serveEndpoint(w, r, ep, rb)
+		app.Handle(ep.Method, muxPattern(ep.Path), func(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+			return serveEndpoint(w, r.WithContext(ctx), ep, rb) // ctx: the request's, which keeps its flash messages
 		}, web.RouteName(m.Name+":"+ep.Method+" "+ep.Path))
 	}
 }
@@ -76,6 +76,9 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 	}
 	params, err := ep.BindPath(r.PathValue)
 	if err != nil {
+		return err
+	}
+	if refused, err := gateEndpoint(w, r, ep.Auth); refused { // identity.go
 		return err
 	}
 	body, err := requestBody(r)
@@ -99,6 +102,14 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 	res, err := rb.Request(r.Context(), req)
 	if err != nil {
 		return endpointError(err)
+	}
+	if err := flashed(r, res); err != nil {
+		return err
+	}
+	if ep.Cache != nil { // pagecache.go
+		if done, err := serveRevalidated(w, r, res); done {
+			return err
+		}
 	}
 	return writeResponse(w, res)
 }

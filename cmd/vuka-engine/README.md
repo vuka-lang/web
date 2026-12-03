@@ -22,8 +22,12 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 |---|---|
 | `--host-sock <path>` | the unix socket the host listens on (required) |
 | `--manifest <path>` | the component manifest: routes, components (with their template IR), state fields, events, broadcast keys. Without it, `ready`'s params carry it |
-| `--addr <addr>` | where to serve; default `:` + `$PORT`, else `:8080`. `127.0.0.1:0` picks a free port, which `ready`'s reply names |
+| `--addr <addr>` | where to serve; default the app's `[server] addr` (see [The app's configuration](#the-apps-configuration)), else `:` + `$PORT`, else `:8080`. `127.0.0.1:0` picks a free port, which `ready`'s reply names |
+| `--config <file>` | an override file of the app's configuration, as a Go app's `--config` (`VUKA_CONFIG` too); one dash or two, `--config=file` too |
+| `--config-dump` | at `ready`, print the app's effective configuration (every key, its value, layer and source) on stdout and exit: status 0, or 1 with the errors on stderr |
+| `--secure-cookie` | the visitor's session cookie (the `"session"` cap) is `Secure` on every response, not only HTTPS ones: for TLS ending at a proxy that doesn't send `X-Forwarded-Proto: https` |
 | `--dev` | development (`VUKA_DEV=1` for the web app): internal errors in responses, the readable runtime, the toolbar, and each `err` frame the host answers with logged with its code and message |
+| `--version` | print `vuka-engine <version>` — the version of the web module it was built from (a pseudo-version for a commit, `(devel)` when unknown) — and exit; `vuka version` reads it to warn when the engine and `vuka` drift apart |
 
 ## Lifecycle
 
@@ -38,7 +42,7 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
    those the host declared (see [Caps](#caps)). A manifest that doesn't decode, or an address it
    can't bind, is an `err` reply (`ready_failed`) and exit status 1.
 4. While serving, the engine calls the host's `mount`, `event`, `info`,
-   `update` and `guard` (with their caps) and `unmount` (`unmount` without
+   `update`, `guard` and `context` (with their caps) and `unmount` (`unmount` without
    waiting for its reply), and the host
    may send `publish` (`{"topic", "data"}`: a broadcast, delivered as
    `info` to every instance subscribed to the topic, which then
@@ -98,6 +102,39 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   chains (`"layouts": ["site", "admin"]`, outermost first), rendering a
   page in its chain. The engine takes layouts whatever the caps; the cap
   in its reply tells the host it knows them.
+- `"errors"`: the engine knows the manifest's `"errors"`, error pages
+  (`[{"status": 404, "ir": <tree>}, {"ir": <tree>}]`, compiled like a
+  page's template; one without a status answers every other status). A
+  page's HTML error — a path no route serves, a guard's refusal, a URL
+  parameter that doesn't convert, a failed mount — renders the page for
+  its status in the engine's document, its tree reading `status`,
+  `statusText` and `message` (a failure's own text only in `--dev`);
+  without one, the built-in page. Taken whatever the caps.
+- `"flash"`: results of `event`, `info`, `update`, `guard` and
+  `request` may carry `"flash": [{"level", "text"}, …]`, messages for
+  the visitor kept as a Go page's `web.Flash` keeps them — a signed
+  cookie over HTTP (a guard's redirect, an endpoint's 303), the live
+  connection's otherwise — and every page and layout reads them by the
+  bare path `messages`, each shown once. Taken whatever the caps.
+- `"session"`: the engine keeps a session per visitor and the calls
+  carry the visitor (see [Sessions](#sessions)). Without the cap the
+  engine sets no cookie and calls carry no `visitor`.
+- `"context"`: the host answers `context`
+  (`{"name", "visitor", "url", "params"}` → `{"values": {…}}`), the values
+  of a template variable its manifest declares (`"context": [{"name",
+  "fields", "personal"}]`), which every page, layout and template reads by
+  name (`{site.title}`). The engine calls it when a render first reads the
+  variable, once per request or live event, and keeps the value out of the
+  page's state; on a live page the value holds until the page's URL
+  changes or a result of `event`, `info` or `update` names the variable in
+  `"refresh"`. A page reading a `personal` variable never shares a
+  broadcast render. A manifest declaring variables without the cap is a
+  `ready_failed`. The built-ins `request` (`path`, `query`, `params`),
+  `csrfToken`, `messages` (the flash messages, see `"flash"`) and `page` (`title`, `component`, `route`) need no host call
+  and no cap; a route's optional `"title"` is its page's.
+- `"cache"`: the host may call `cache_purge` (see [The page
+  cache](#the-page-cache)). The engine keeps the caches a manifest
+  declares whatever the caps.
 
 ```json
 → {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
@@ -109,6 +146,63 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
 ```json
 ← {"id": 8, "method": "guard", "params": {"guard": "signed_in", "component": "Account", "route": "/accounts/{id}", "url": "/accounts/7", "params": {"id": "7"}, "state": {"id": 7}}}
 → {"id": 8, "r": {"redirect": "/login?next=%2Faccounts%2F7"}}
+```
+
+### The page cache
+
+A route, or a GET endpoint, may declare
+`"cache": {"ttl": 60, "tags": ["products"], "personal": false}` — `ttl`
+in seconds (0.001 to 86400), `tags` optional, `personal` optional. The
+engine then keeps what the host answered in its memory and answers later
+hits from it with no host call, until the ttl passes or a purge names one
+of the entry's tags. Nothing the manifest doesn't declare is cached.
+
+- **A page** keeps its `mount` result, keyed by the route and the state its
+  URL bound (its URL-bound fields: a query parameter the page binds no
+  field from doesn't vary the key). Every load still renders, per request;
+  only the host's answer is kept, so the live token, `csrfToken` and the
+  visitor's flash `messages` are never cached into a page. The kept mount
+  seeds the instance, so the live join of a cached page makes no host call
+  either: the host first hears of the instance at its first `event`
+  (`info`, `update`, `load`), with the state the engine holds, and is never
+  sent the `unmount` of an instance it didn't mount. The page's `context`
+  calls are kept by the variable's name and the page's URL (and the
+  visitor, for a `personal` variable), its deferred `load` calls by the
+  group and the state they load from, both with the route's ttl and tags;
+  a result's `"refresh"` drops the kept values of the variables it names.
+  `guard` calls are never kept: a guarded route asks its guards on every
+  load.
+- **A personal page** is kept per visitor: its cache says
+  `"personal": true` (a mount that reads the visitor), or its page — its
+  component's tree, its layouts', the templates they call — reads a
+  `personal` variable of the host's. The visitor part of the key is a
+  digest of the visitor's id, session values and user, so a session write
+  is a new entry. The engine's own `csrfToken` and `messages` are read per
+  request and never make a page personal.
+- **An endpoint** keeps its response, keyed by the path and the query (and
+  the visitor when `personal`); a request's headers don't vary the key. A
+  kept response — and every 200 of a cached endpoint — is written as a
+  static file is: its `ETag` (the host's, else a hash of the body),
+  `Cache-Control: no-cache` unless the host set one, a 304 for a matching
+  `If-None-Match`, and HEAD and ranges answered.
+- **Never kept**: a result carrying anything beyond the state (and a
+  mount's topics and stream operations) — flash, a session write, presence
+  tracks, a push, field errors — or an endpoint's response other than a
+  plain 200: another status, a `Vary` header, `Cache-Control` with
+  `no-store` or `private`. The next hit calls the host again.
+- **Purges**: `cache_purge` (`{"tags": ["products"]}` →
+  `{"purged": 3}`; no tags drops every entry) under the `"cache"` cap; and a
+  `publish` on a topic drops the entries tagged with that topic, before
+  its broadcast is delivered.
+- **Memory**: at most 10,000 entries per engine, the oldest dropped first
+  past that; kept in the engine's memory alone, so a restart drops them
+  and engines don't share them. `--dev` keeps none (as a Go app's
+  development serves its frontend's files uncached): every load mounts,
+  and the engine logs once that it keeps no page cache.
+
+```json
+→ {"id": 3, "method": "cache_purge", "params": {"tags": ["products"]}}
+← {"id": 3, "r": {"purged": 2}}
 ```
 
 ### Endpoints
@@ -199,6 +293,122 @@ mount a Go app's `app.Static` serves its files with, under the same rules:
   is served as it now is, with or without `--dev`; nothing is rebuilt and
   no new manifest is sent.
 
+### Sessions
+
+With the `"session"` cap the engine owns a server-side session per
+visitor, as a Go app's auth module owns its sign-in session: the host
+reads it in the calls' `"visitor"` and writes it through results'
+`"session"`; it never sees or sets a cookie.
+
+- The cookie, `vk_visitor`, holds 32 random bytes (base64url):
+  `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` 14 days, `Secure` on
+  HTTPS (`r.TLS`, or `X-Forwarded-Proto: https`) or with
+  `--secure-cookie`. The engine sets it on the first HTTP response a
+  browser without one gets (a page, an endpoint), and again when the
+  session it names ended; a live page's socket has no response, and
+  carries the cookie its page's response set. The CSRF protection knows
+  it as a session cookie (`web.SessionCookies`), as auth's.
+- `mount`, `event`, `info`, `update`, `guard` and `request` carry
+  `"visitor": {"id", "values", "user"}`. `id` is the session's id —
+  the SHA-256 of the cookie's value, hex, never the value itself —
+  the same across the visitor's pages, tabs and requests until the
+  session is cycled or ends, and distinct from an instance's
+  `"session"`. `values` are the session's values (`{}` for none),
+  read at each call. `user` is `null`: the engine signs no one in for
+  host apps yet.
+- The results of `mount`, `event`, `update` and `request` may carry
+  `"session": {"set": {…}, "delete": […], "cycle": true}`: values set
+  (JSON values) and deleted, applied once the call returns. `cycle`
+  gives the session a new cookie and id, its values kept — what a
+  sign-in does, so an id planted before it is worth nothing after — and
+  closes the live pages of the old session (code 4001: they reload
+  under the new one). A cycle sets a cookie, so it needs an HTTP
+  response: a `request`'s, or a `mount`'s in a page's first render;
+  from an `event`, an `update` or a live join's `mount` it is the
+  call's error (`session_cycle_live`) and nothing of the write applies.
+  `info` and `guard` results write no session (an `info` writing one is
+  an error: a topic's message may reach many visitors).
+- Sessions are in the engine's memory, as auth's default
+  `MemorySessions`: lost when the engine exits, not shared between
+  engines; one lasts 14 days from its first write.
+
+```json
+← {"id": 10, "method": "event", "params": {"component": "Cart", "session": "4c…", "state": {"count": 0},
+     "event": "Add", "args": [], "visitor": {"id": "e3b0…", "values": {}, "user": null}}}
+→ {"id": 10, "r": {"state": {"count": 1}, "session": {"set": {"count": 1}}}}
+← {"id": 11, "method": "request", "params": {"endpoint": "/signin", "method": "POST", …,
+     "visitor": {"id": "e3b0…", "values": {"count": 1}, "user": null}}}
+→ {"id": 11, "r": {"status": 303, "headers": {"Location": "/"},
+     "session": {"set": {"user_id": 7}, "cycle": true}}}
+```
+
+### The app's configuration
+
+A host app reads `vuka.toml` and the environment as a Go app does
+(`web/config`): the engine resolves every layer and hands the host the
+values, so the precedence rules, the conversions and the errors are one
+implementation. The manifest declares:
+
+- `"config"`: the app's tables, `[{"section": "pay", "fields": {"retries":
+  "int", "timeout": "duration", "smtp.host": "string"}, "defaults":
+  {"retries": 3, "timeout": "30s"}, "from": "app.py:12"}]` — a Go app's
+  `config.Section`, its struct spelled as fields. Kinds are `string`,
+  `int`, `float`, `bool`, `duration`, `any`, a list of one (`[]int`) or a
+  table of one (`map[string]int`); a dotted field is a sub-table's key.
+  Defaults are written as a file writes them (a duration as `"30s"`);
+  `from` is what errors and the dump name as the declaration.
+- `"config_file"`: the project's `vuka.toml` (absolute, or relative to the
+  engine's working directory) — the base layer, as a Go module's file is
+  under `vuka run`. Nothing is read beside the engine's binary.
+
+With either, or the `"config"` cap, the engine resolves at `ready`, before
+serving: each key from its environment variable (`pay.retries` is
+`PAY_RETRIES`), the env files a top-level `dotenv` names, the `--config`
+file, the project file, then the default. A key of a declared table no
+field takes, a value that doesn't convert, and a default that doesn't,
+fail `ready` (`ready_failed`) with web/config's messages, each with its
+file and line or variable, never the value. `[db]` in a host app's files
+fails `ready` too: it is the Go build's. `server.addr`, when set, is where
+the engine listens without `--addr`; `$PORT` wins over a file's value, not
+over `SERVER_ADDR`.
+
+With the `"config"` cap, `ready`'s reply carries the values, by section and
+field (a sub-table's nested), a duration as a number of seconds, and the
+host may call `config` for any key:
+
+```json
+← {"id": 1, "r": {"addr": "127.0.0.1:8000", "caps": ["config"],
+     "config": {"pay": {"retries": 5, "timeout": 30, "smtp": {"host": "mail"}}}}}
+→ {"id": 4, "method": "config", "params": {"key": "feature.beta", "kind": "bool"}}
+← {"id": 4, "r": {"value": true, "layer": "env", "from": "FEATURE_BETA"}}
+```
+
+An unset key's result is `{}`; a value that doesn't convert is an `err`
+reply, `bad_value`, naming where it was set.
+
+### Islands
+
+The manifest's `"islands": {"dir": …}` names the directory the host keeps
+its islands built in — `vuka islands` builds the component files of an
+islands directory into it: `manifest.json` and the chunks under `i/`, a
+Go app's built islands' layout — absolute, or relative to the engine's
+working directory. A tree places an island with an island node; the
+engine renders the host element the browser runtime mounts it in, as a
+Go page's, and serves the directory as a Go app's islands:
+
+- Without `--dev` the manifest is read once, at `ready` (a missing one,
+  or one without an island a tree places, fails `ready`), and the chunks
+  under `/_vuka/i/` are served immutable, their `.br`/`.gz` encodings
+  taken.
+- With `--dev` the directory is followed as `vuka run`'s is: a rebuilt
+  manifest is re-read and open pages told, the chunks revalidated, and
+  an island not built yet says so on the page. A host rebuilding its
+  islands needs no new manifest.
+
+A re-render changing an island's props patches them alone: the runtime
+hands the mounted component its new props, never remounting it. A call
+of a function prop sends its event with the call's first argument.
+
 ## The protocol, as implemented
 
 Frames are a 4-byte big-endian length and one JSON object (at most
@@ -208,6 +418,7 @@ its own requests, so a frame with `method` is the peer's request and one
 without is a reply to one of the receiver's. Replies may arrive in any
 order; a frame that breaks the framing closes the connection.
 
-The engine's `err` codes for the host's requests: `not_ready` (`publish`
-or `stop` before `ready` was answered), `already_ready`, `stopping`,
-`bad_params`, `ready_failed`, `unknown_method`.
+The engine's `err` codes for the host's requests: `not_ready` (`publish`,
+`config`, `cache_purge` or `stop` before `ready` was answered), `already_ready`,
+`stopping`, `bad_params`, `bad_value` (`config`), `ready_failed`,
+`unknown_method`.

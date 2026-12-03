@@ -28,14 +28,19 @@ type Handle[T any] struct{ s *section }
 //
 // then Pay.Get() anywhere.
 func Section[T any](name string, defaults T) *Handle[T] {
-	from := callerOf(2)
+	return &Handle[T]{register(name, callerOf(2), reflect.ValueOf(&defaults).Elem())}
+}
+
+// register declares the table [name] decoded over def, declared at from;
+// it panics on what Section panics on.
+func register(name, from string, def reflect.Value) *section {
 	if name == "" || strings.ContainsAny(name, " []") {
 		panic(fmt.Sprintf("config: %s: Section(%q): a table's name is a dotted key, like \"pay\" or \"pay.cards\"", from, name))
 	}
 	if isBuildTime(name) {
 		panic(fmt.Sprintf("config: %s: [%s] is read by vuka build; name the app's table something else", from, name))
 	}
-	s := &section{name: name, from: from, def: reflect.ValueOf(&defaults).Elem()}
+	s := &section{name: name, from: from, def: def}
 	s.walk(s.def.Type(), name, nil)
 	st.Lock()
 	if st.sections == nil {
@@ -50,7 +55,7 @@ func Section[T any](name string, defaults T) *Handle[T] {
 	for _, l := range s.leaves {
 		declare(l.key, s.def.FieldByIndex(l.index).Interface(), "["+name+"] at "+from)
 	}
-	return &Handle[T]{s}
+	return s
 }
 
 // Get is the table, decoded on first use. A table that doesn't decode

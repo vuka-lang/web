@@ -63,7 +63,10 @@ func assetsManifest(t *testing.T, dir string) json.RawMessage {
 		t.Fatal(err)
 	}
 	m["assets"] = dir
-	m["endpoints"] = []any{map[string]any{"method": "GET", "path": "/api/export.csv"}}
+	m["endpoints"] = []any{
+		map[string]any{"method": "GET", "path": "/api/export.csv"},
+		map[string]any{"method": "POST", "path": "/api/submit"},
+	}
 	b, _ := json.Marshal(m)
 	return b
 }
@@ -161,6 +164,16 @@ func TestEngineAssets(t *testing.T) {
 		t.Fatalf("/api/export.csv: %d %q", res.StatusCode, body)
 	}
 
+	// a GET to a path only another method's endpoint takes is the mount's:
+	// a 404 when no file is there, as in a Go app with a static mount at
+	// the root, not a 405; the endpoint's own method still reaches it
+	if res, _ := do(t, "GET", base+"/api/submit", "", nil); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /api/submit: %d, want 404", res.StatusCode)
+	}
+	if res, body := do(t, "POST", base+"/api/submit", "", nil); res.StatusCode != 200 || body != "from the endpoint" {
+		t.Fatalf("POST /api/submit: %d %q", res.StatusCode, body)
+	}
+
 	// a file the host changes is served changed: each request reads it
 	later := time.Now().Add(2 * time.Second)
 	if err := os.WriteFile(filepath.Join(dir, "logo.svg"), []byte("<svg/>"), 0o644); err != nil {
@@ -198,6 +211,38 @@ func TestEngineAssetsMissing(t *testing.T) {
 		m.Assets = dir
 		if _, err := NewApp(m, hosttest.NewFake(hosttest.Behaviors())); err == nil || !strings.Contains(err.Error(), "the manifest's assets") {
 			t.Errorf("%s: err %v", dir, err)
+		}
+	}
+}
+
+// With sessions a file's response sets no visitor cookie, so it stays
+// cacheable as it is without them; a page, or an endpoint, at a file's
+// path still sets one.
+func TestEngineAssetsSession(t *testing.T) {
+	t.Setenv("VUKA_DEV", "")
+	t.Setenv("VUKA_ENV", "")
+	dir := assetsDir(t)
+	h, _ := newEndpointHost(t, func(host.Request) (host.Response, error) {
+		return host.Response{Body: strBody(host.BodyText, "from the endpoint")}, nil
+	})
+	base, _, _, _ := startEngineReady(t, h, Config{}, map[string]any{"manifest": assetsManifest(t, dir), "caps": []string{"endpoints", "session"}})
+
+	for path, cc := range map[string]string{
+		"/logo.svg":         "public, max-age=0, must-revalidate",
+		"/app.3f9a1c2b.css": "public, max-age=31536000, immutable",
+		"/docs/":            "public, max-age=0, must-revalidate",
+	} {
+		for _, method := range []string{"GET", "HEAD"} {
+			res, _ := do(t, method, base+path, "", nil)
+			if res.StatusCode != 200 || res.Header.Get("Cache-Control") != cc || len(res.Header.Values("Set-Cookie")) != 0 {
+				t.Errorf("%s %s: %d %v", method, path, res.StatusCode, res.Header)
+			}
+		}
+	}
+	for _, path := range []string{"/", "/items/7", "/api/export.csv"} {
+		res, _ := do(t, "GET", base+path, "", nil)
+		if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Set-Cookie"), VisitorCookie+"=") {
+			t.Errorf("GET %s: %d %v", path, res.StatusCode, res.Header)
 		}
 	}
 }
