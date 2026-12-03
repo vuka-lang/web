@@ -92,8 +92,10 @@ type Caps struct {
 	// (vuka-lang/web#180, identity.go). It needs Session.
 	Identity bool
 	// Cache ("cache"): the host may call cache_purge, dropping the page
-	// cache's entries by tag (vuka-lang/web#202). The engine keeps the
-	// caches a manifest declares whatever the caps.
+	// cache's entries by tag (vuka-lang/web#202), and keep its own values
+	// in the engine's shared cache with cache_get, cache_set, cache_delete
+	// and cache_release (vuka-lang/web#204). The engine keeps the caches a
+	// manifest declares whatever the caps.
 	Cache bool
 }
 
