@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 
 	"github.com/vuka-lang/ui/v2"
 	"github.com/vuka-lang/ui/v2/live/host"
@@ -12,7 +13,7 @@ import (
 
 // Template variables (#181): the manifest's "context" declares the host's,
 // each a web context processor (web.VarFunc) whose run is the host's
-// context call, and the built-ins — request, csrfToken, page — are the
+// context call, and the built-ins — request, csrfToken, page, ctx — are the
 // engine's own, with no host call. web runs a processor when a render
 // first reads its variable, at most once per request or live event, and
 // keeps the value out of the page's state; a host's processor records the
@@ -45,6 +46,7 @@ func contextProcessors(m *host.Manifest, ha *host.App, b host.HostBridge) []any 
 			v, err := web.CSRFContext(ctx)
 			return v.CSRFToken, err
 		}),
+		web.VarFunc(host.CtxName, ctxVar),
 		web.VarFunc("page", func(ctx context.Context) (any, error) {
 			u := pageURL(ctx)
 			r, _, ok := ha.RouteOf(u.Path)
@@ -72,6 +74,34 @@ func contextProcessors(m *host.Manifest, ha *host.App, b host.HostBridge) []any 
 		}))
 	}
 	return procs
+}
+
+// ctxVar is the built-in ctx (#217): the signed-in visitor as the call
+// the render is for resolved it (identity.go) — the user's record and
+// perms, host.CtxValue — with no host call; anonymous without the
+// identity cap. Its inputs are the visitor and the user's permission
+// version, so a session's cycle, and a refresh_user on a live page, run
+// it again; a sign-in or sign-out closes the session's live pages anyway.
+func ctxVar(ctx context.Context) (any, error) {
+	visitorInput(ctx)
+	vc := visitorOf(ctx)
+	if vc == nil || vc.v == nil || vc.v.ident == nil {
+		return host.CtxValue(nil), nil
+	}
+	id := vc.v.ident
+	web.RecordInput(ctx, web.Input{Key: "user", Personal: true, Now: func(ctx context.Context) string {
+		vc := visitorOf(ctx)
+		if vc == nil {
+			return ""
+		}
+		uid := vc.ident.signedInAs()
+		return uid + "@" + strconv.FormatUint(id.version(uid), 10)
+	}})
+	u, err := id.current(ctx, vc)
+	if err != nil {
+		return nil, err
+	}
+	return host.CtxValue(u), nil
 }
 
 // visitorInput records the visitor (the "session" cap's, visitor.go) as
