@@ -26,7 +26,7 @@ var settingsSection = map[string]any{
 	"from": "the vuka SDK",
 }
 
-func get(t *testing.T, url string, hdr ...string) (*http.Response, []byte) {
+func getHeaders(t *testing.T, url string, hdr ...string) (*http.Response, []byte) {
 	t.Helper()
 	req, _ := http.NewRequest("GET", url, nil)
 	for i := 0; i+1 < len(hdr); i += 2 {
@@ -66,7 +66,7 @@ func TestServerSettings(t *testing.T) {
 	}
 	defer e.stop(t)
 	base := "http://" + addr
-	res, page := get(t, base+"/", "X-Forwarded-Proto", "https", "Accept-Encoding", "gzip, br")
+	res, page := getHeaders(t, base+"/", "X-Forwarded-Proto", "https", "Accept-Encoding", "gzip, br")
 	for k, v := range map[string]string{
 		"Content-Security-Policy":   "default-src 'self'",
 		"Strict-Transport-Security": "max-age=3600",
@@ -80,7 +80,7 @@ func TestServerSettings(t *testing.T) {
 	}
 	// the runtime, fixed content compressed once, sent as it is too
 	rt := runtimeOf(t, page)
-	if res, body := get(t, base+rt, "Accept-Encoding", "gzip, br"); res.Header.Get("Content-Encoding") != "" || len(body) < 1024 {
+	if res, body := getHeaders(t, base+rt, "Accept-Encoding", "gzip, br"); res.Header.Get("Content-Encoding") != "" || len(body) < 1024 {
 		t.Errorf("the runtime with compression off: %q, %d bytes", res.Header.Get("Content-Encoding"), len(body))
 	}
 	// a push to the page over its limit
@@ -107,11 +107,11 @@ func TestServerSettingsDefaults(t *testing.T) {
 		t.Fatal(e.readyErr)
 	}
 	defer e.stop(t)
-	res, page := get(t, "http://"+addr+"/", "X-Forwarded-Proto", "https", "Accept-Encoding", "gzip")
+	res, page := getHeaders(t, "http://"+addr+"/", "X-Forwarded-Proto", "https", "Accept-Encoding", "gzip")
 	if res.Header.Get("Strict-Transport-Security") != "" || res.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("defaults: %v", res.Header)
 	}
-	if res, _ := get(t, "http://"+addr+runtimeOf(t, page), "Accept-Encoding", "gzip"); res.Header.Get("Content-Encoding") != "gzip" {
+	if res, _ := getHeaders(t, "http://"+addr+runtimeOf(t, page), "Accept-Encoding", "gzip"); res.Header.Get("Content-Encoding") != "gzip" {
 		t.Fatalf("the runtime, compressed by default: %v", res.Header)
 	}
 }
