@@ -105,6 +105,7 @@ type engine struct {
 	config   map[string]any               // the app's configuration, resolved at ready (config.go)
 	uploads  atomic.Pointer[host.Uploads] // the app's upload fields' files, once ready
 	cache    *pageCache                   // the app's page cache (pagecache.go); nil: none
+	reads    *reads                       // the app's database and its reads (reads.go); nil: none
 	kv       *kvCache                     // the app's shared cache (kvcache.go)
 	caps     hostproto.Caps               // what the host declared, once ready
 	inflight inflight                     // the HTTP requests being served
@@ -222,6 +223,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 		stophook.Force(app)
 	})
 	err := errors.Join(srv.Shutdown(sctx), app.Stop(sctx))
+	e.reads.close() // the pages are done with the database
 	if stopped != nil {
 		// the pages closing unmount their instances: those reach the host
 		// before stop's reply
@@ -600,7 +602,12 @@ func decodeParams(params json.RawMessage, v any) error {
 // address: what ready answers. The host's components are bridged to it
 // with the caps it declared: an UpdateBridge only for a host taking
 // update, so that without it a patch mounts afresh.
-func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromReady json.RawMessage, caps hostproto.Caps) (*http.Server, net.Listener, error) {
+func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromReady json.RawMessage, caps hostproto.Caps) (srv *http.Server, ln net.Listener, err error) {
+	defer func() {
+		if err != nil {
+			e.reads.close()
+		}
+	}()
 	m, err := manifest(file, fromReady)
 	if err != nil {
 		return nil, nil, err
@@ -638,7 +645,16 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 			}
 		}
 	}
-	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: e.caller(conn), Caps: caps}, live: map[string]string{}}
+	// the reads run between the tracker and the host (reads.go)
+	if e.reads, err = openReads(ctx, m, e.config); err != nil {
+		return nil, nil, err
+	}
+	hp := hostproto.Bridge{C: e.caller(conn), Caps: caps}
+	var hb host.HostBridge = hp
+	if e.reads != nil {
+		hb = &readsBridge{Bridge: hp, rd: e.reads}
+	}
+	e.mounted = &tracker{HostBridge: hb, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
 	e.caps = caps
 	if bridge, e.cache = e.pageCache(m, e.mounted); e.cache == nil { // pagecache.go
@@ -686,7 +702,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 			addr = ":" + p
 		}
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err = net.Listen("tcp", addr)
 	if err != nil {
 		app.Stop(context.Background())
 		return nil, nil, err
