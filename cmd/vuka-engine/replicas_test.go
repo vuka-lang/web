@@ -108,9 +108,9 @@ func (h *replicaHost) state() (mounts int, ticks []string) {
 
 // engineProc is one engine process with its host.
 type engineProc struct {
-	base   string
-	hc     *hostproto.Conn
-	host   *replicaHost
+	base    string
+	hc      *hostproto.Conn
+	host    *replicaHost
 	exited  chan struct{} // closed once the process exited, with waitErr
 	waitErr error
 }

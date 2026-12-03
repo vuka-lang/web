@@ -253,7 +253,7 @@ func (c Caps) List() []string {
 // decide, by passing a host.UpdateBridge or not (the engine passes one
 // only for a host declaring update).
 type Bridge struct {
-	C    *Conn
+	C    Caller // a *Conn, or a *Pool of them (pool.go)
 	Caps Caps
 }
 
