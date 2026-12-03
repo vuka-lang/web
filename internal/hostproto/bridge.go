@@ -86,6 +86,11 @@ type Caps struct {
 	// Crons ("crons"): the host answers the cron call, which a manifest
 	// declaring crons needs (cron.go).
 	Crons bool
+	// Identity ("identity"): the host answers load_user, its results'
+	// session writes may sign the visitor in and out and report login
+	// attempts, and calls' visitors carry the signed-in user
+	// (vuka-lang/web#180, identity.go). It needs Session.
+	Identity bool
 }
 
 // The caps' names in ready's "caps".
@@ -107,6 +112,7 @@ const (
 	CapPush        = "push"
 	CapFormErrors  = "form_errors"
 	CapDeferred    = "deferred"
+	CapIdentity    = "identity"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -153,6 +159,8 @@ func ParseCaps(names []string) Caps {
 			c.Deferred = true
 		case CapCrons:
 			c.Crons = true
+		case CapIdentity:
+			c.Identity = true
 		}
 	}
 	return c
@@ -217,6 +225,9 @@ func (c Caps) List() []string {
 	}
 	if c.Crons {
 		out = append(out, CapCrons)
+	}
+	if c.Identity {
+		out = append(out, CapIdentity)
 	}
 	return out
 }
@@ -363,6 +374,10 @@ func Serve(b host.HostBridge) Handler {
 			return cb.Context(ctx, req)
 		case "change":
 			if r, ok, err := serveChange(ctx, b, params); ok { // bind.go
+				return r, err
+			}
+		case "load_user":
+			if r, ok, err := serveLoadUser(ctx, b, params); ok { // identity.go
 				return r, err
 			}
 		case "load":
