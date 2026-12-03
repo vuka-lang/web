@@ -1,6 +1,8 @@
 // Package redisfake is a Redis server in the test's process, speaking the
 // RESP2 commands the host engine's replicas use (internal/redis): PING,
-// AUTH, SELECT, PUBLISH, SUBSCRIBE, SET (NX, EX, PX), GET, DEL. Its tests
+// AUTH, SELECT, PUBLISH, SUBSCRIBE, SET (NX, EX, PX), GET, DEL, and the
+// transactions of the engine's store — WATCH, UNWATCH, MULTI, EXEC,
+// DISCARD (internal/store). Its tests
 // run several engines — goroutines or real processes — against one.
 package redisfake
 
@@ -22,9 +24,11 @@ type Server struct {
 
 	mu    sync.Mutex
 	keys  map[string]entry
+	vers  map[string]uint64           // a key's writes, for WATCH
 	subs  map[string]map[*client]bool // channel → subscribers
 	conns map[*client]bool
 	sent  int // messages published
+	txs   int // transactions run
 }
 
 type entry struct {
@@ -43,7 +47,7 @@ func Start(password string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{ln: ln, password: password, keys: map[string]entry{}, subs: map[string]map[*client]bool{}, conns: map[*client]bool{}}
+	s := &Server{ln: ln, password: password, keys: map[string]entry{}, vers: map[string]uint64{}, subs: map[string]map[*client]bool{}, conns: map[*client]bool{}}
 	go s.accept()
 	return s, nil
 }
@@ -112,6 +116,8 @@ func (s *Server) serve(c *client) {
 	}()
 	rd := bufio.NewReader(c.nc)
 	authed := s.password == ""
+	var watched map[string]uint64 // WATCH's keys and their versions then
+	var queued [][]string         // MULTI's commands; nil: no MULTI
 	for {
 		args, err := readCommand(rd)
 		if err != nil {
@@ -125,7 +131,51 @@ func (s *Server) serve(c *client) {
 			c.write("-NOAUTH Authentication required.\r\n")
 			continue
 		}
+		if queued != nil && cmd != "EXEC" && cmd != "DISCARD" && cmd != "MULTI" && cmd != "WATCH" {
+			queued = append(queued, args)
+			c.write("+QUEUED\r\n")
+			continue
+		}
 		switch cmd {
+		case "WATCH":
+			if queued != nil {
+				c.write("-ERR WATCH inside MULTI is not allowed\r\n")
+				continue
+			}
+			if watched == nil {
+				watched = map[string]uint64{}
+			}
+			s.mu.Lock()
+			for _, k := range args[1:] {
+				s.expire(k)
+				watched[k] = s.vers[k]
+			}
+			s.mu.Unlock()
+			c.write("+OK\r\n")
+		case "UNWATCH":
+			watched = nil
+			c.write("+OK\r\n")
+		case "MULTI":
+			if queued != nil {
+				c.write("-ERR MULTI calls can not be nested\r\n")
+				continue
+			}
+			queued = [][]string{}
+			c.write("+OK\r\n")
+		case "DISCARD":
+			if queued == nil {
+				c.write("-ERR DISCARD without MULTI\r\n")
+				continue
+			}
+			queued, watched = nil, nil
+			c.write("+OK\r\n")
+		case "EXEC":
+			if queued == nil {
+				c.write("-ERR EXEC without MULTI\r\n")
+				continue
+			}
+			c.write(s.exec(watched, queued))
+			queued, watched = nil, nil
 		case "PING":
 			c.write("+PONG\r\n")
 		case "AUTH":
@@ -167,39 +217,82 @@ func (s *Server) serve(c *client) {
 				s.mu.Unlock()
 				c.write("*3\r\n" + bulk("subscribe") + bulk(ch) + ":" + strconv.Itoa(i+1) + "\r\n")
 			}
-		case "SET":
-			c.write(s.set(args[1:]))
-		case "GET":
+		case "SET", "GET", "DEL":
 			s.mu.Lock()
-			e, ok := s.keys[args[1]]
-			if ok && !e.expires.IsZero() && !time.Now().Before(e.expires) {
-				delete(s.keys, args[1])
-				ok = false
-			}
+			r := s.run(args)
 			s.mu.Unlock()
-			if !ok {
-				c.write("$-1\r\n")
-			} else {
-				c.write(bulk(e.val))
-			}
-		case "DEL":
-			n := 0
-			s.mu.Lock()
-			for _, k := range args[1:] {
-				if _, ok := s.keys[k]; ok {
-					delete(s.keys, k)
-					n++
-				}
-			}
-			s.mu.Unlock()
-			c.write(":" + strconv.Itoa(n) + "\r\n")
+			c.write(r)
 		default:
 			c.write("-ERR unknown command '" + args[0] + "'\r\n")
 		}
 	}
 }
 
-// set is SET key value [NX] [EX s | PX ms]'s reply.
+// run is a data command's reply; s.mu held.
+func (s *Server) run(args []string) string {
+	switch strings.ToUpper(args[0]) {
+	case "SET":
+		return s.set(args[1:])
+	case "GET":
+		if len(args) != 2 {
+			return "-ERR wrong number of arguments for 'get' command\r\n"
+		}
+		s.expire(args[1])
+		e, ok := s.keys[args[1]]
+		if !ok {
+			return "$-1\r\n"
+		}
+		return bulk(e.val)
+	case "DEL":
+		n := 0
+		for _, k := range args[1:] {
+			s.expire(k)
+			if _, ok := s.keys[k]; ok {
+				delete(s.keys, k)
+				s.vers[k]++
+				n++
+			}
+		}
+		return ":" + strconv.Itoa(n) + "\r\n"
+	}
+	return "-ERR unknown command '" + args[0] + "'\r\n"
+}
+
+// expire drops key when its expiry passed, as a write; s.mu held.
+func (s *Server) expire(key string) {
+	if e, ok := s.keys[key]; ok && !e.expires.IsZero() && !time.Now().Before(e.expires) {
+		delete(s.keys, key)
+		s.vers[key]++
+	}
+}
+
+// exec runs a transaction's commands unless a watched key was written
+// since its WATCH (a nil reply then), as one step.
+func (s *Server) exec(watched map[string]uint64, queued [][]string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range watched {
+		s.expire(k)
+		if s.vers[k] != v {
+			return "*-1\r\n"
+		}
+	}
+	s.txs++
+	out := "*" + strconv.Itoa(len(queued)) + "\r\n"
+	for _, args := range queued {
+		out += s.run(args)
+	}
+	return out
+}
+
+// Transactions is how many EXECs ran their commands.
+func (s *Server) Transactions() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txs
+}
+
+// set is SET key value [NX] [EX s | PX ms]'s reply; s.mu held.
 func (s *Server) set(args []string) string {
 	if len(args) < 2 {
 		return "-ERR wrong number of arguments for 'set' command\r\n"
@@ -229,11 +322,11 @@ func (s *Server) set(args []string) string {
 			return "-ERR syntax error\r\n"
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if e, ok := s.keys[key]; ok && nx && (e.expires.IsZero() || time.Now().Before(e.expires)) {
+	s.expire(key)
+	if _, ok := s.keys[key]; ok && nx {
 		return "$-1\r\n"
 	}
+	s.vers[key]++
 	e := entry{val: val}
 	if ttl > 0 {
 		e.expires = time.Now().Add(ttl)

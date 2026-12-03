@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/vuka-lang/ui/v2"
@@ -23,6 +22,7 @@ import (
 	"github.com/vuka-lang/web/v2"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
 	"github.com/vuka-lang/web/v2/internal/loginthrottle"
+	"github.com/vuka-lang/web/v2/internal/store"
 )
 
 // Identity (#180): under the "identity" cap the engine signs a host
@@ -71,9 +71,10 @@ type identity struct {
 	recheck     time.Duration // negative: never
 	failedLogin time.Duration // negative: no padding
 	cache       *userCache    // nil: load once per request
-	versions    sync.Map      // uid → *atomic.Uint64
-	throttle    *loginthrottle.Throttler
-	calls       sync.Map // a call's ref → *callInfo, while it runs
+	users       *userRecs     // versions and revocations (users.go)
+	limits      loginthrottle.Limits
+	throttle    loginThrottle // the process's, or the store's (throttle.go)
+	calls       sync.Map      // a call's ref → *callInfo, while it runs
 	app         *web.App
 	tok         *bearers // bearer tokens and JWTs (tokens.go)
 }
@@ -87,8 +88,9 @@ func newIdentity(cfg *host.IdentityConfig, loader host.UserLoader) (*identity, e
 	if err != nil {
 		return nil, err
 	}
+	lim := loginthrottle.Limits{PerLogin: pl, PerIP: pi, Window: w}
 	id := &identity{loader: loader, login: cfg.LoginPath(), recheck: rc, failedLogin: fl,
-		throttle: loginthrottle.New(loginthrottle.Limits{PerLogin: pl, PerIP: pi, Window: w})}
+		users: newUserRecs(store.NewMemory(nil)), limits: lim, throttle: loginthrottle.New(lim)}
 	if cfg != nil {
 		id.roles = cfg.Roles
 	}
@@ -151,28 +153,41 @@ func (c *userCache) drop(uid string) {
 	c.gen++
 }
 
-func (id *identity) version(uid string) uint64 {
-	if c, ok := id.versions.Load(uid); ok {
-		return c.(*atomic.Uint64).Load()
+// useStore keeps the identity's users' records — and, on a shared store,
+// the login throttle's counts — on st (#226).
+func (id *identity) useStore(st store.Store, users *userRecs) {
+	id.users = users
+	if st.Shared() {
+		id.throttle = storeThrottle{st: st, cfg: id.limits}
 	}
-	return 0
 }
+
+// version is uid's permission version (users.go).
+func (id *identity) version(uid string) uint64 { return id.users.version(uid) }
 
 // refresh forgets the cached user uid and moves its permission version:
 // the next request loads it, and its live pages load it again at their
-// next call (auth.Refresh; the host's refresh_user).
+// next call (auth.Refresh; the host's refresh_user) — on every engine of
+// a shared store.
 func (id *identity) refresh(uid string) {
 	if id.cache != nil {
 		id.cache.drop(uid)
 	}
-	c, _ := id.versions.LoadOrStore(uid, new(atomic.Uint64))
-	c.(*atomic.Uint64).Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	if err := id.users.move(ctx, uid, false); err != nil {
+		log.Printf("hostengine: moving user %s's version on the store: %v", uid, err)
+	}
 }
+
+// cacheKey is a user's entry in the cache at its version: a version
+// moved on another engine misses the copy loaded before.
+func cacheKey(uid string, ver uint64) string { return uid + "\x00" + strconv.FormatUint(ver, 10) }
 
 // load is user uid, from the cache when it keeps one; nil when gone.
 func (id *identity) load(ctx context.Context, uid string) (*host.User, error) {
 	if id.cache != nil {
-		if u, _, ok := id.cache.get(uid); ok {
+		if u, _, ok := id.cache.get(cacheKey(uid, id.version(uid))); ok {
 			return u, nil
 		}
 	}
@@ -183,19 +198,21 @@ func (id *identity) load(ctx context.Context, uid string) (*host.User, error) {
 // cache is on.
 func (id *identity) loadFresh(ctx context.Context, uid string) (*host.User, error) {
 	var gen uint64
+	var ck string
 	if id.cache != nil {
-		_, gen, _ = id.cache.get(uid)
+		ck = cacheKey(uid, id.version(uid))
+		_, gen, _ = id.cache.get(ck)
 	}
 	res, err := id.loader.LoadUser(ctx, host.LoadUserRequest{ID: uid})
 	if err != nil || res.User == nil {
 		if id.cache != nil {
-			id.cache.drop(uid)
+			id.cache.drop(ck)
 		}
 		return nil, err
 	}
 	u := id.expand(uid, res)
 	if id.cache != nil {
-		id.cache.put(uid, u, gen)
+		id.cache.put(ck, u, gen)
 	}
 	return u, nil
 }
@@ -249,6 +266,14 @@ func (id *identity) current(ctx context.Context, vc *visitorCtx) (*host.User, er
 	}
 	if st.user != nil {
 		if ver := id.version(st.uid); ver != st.ver {
+			// moved: signed out or revoked, maybe on another engine — the
+			// session says whether it still is st.uid's
+			if uid, err := vc.v.signedIn(ctx, key); err == nil && uid != st.uid {
+				if err := id.resolve(ctx, vc, st, key); err != nil {
+					return nil, err
+				}
+				return st.user, nil
+			}
 			u, err := id.loadFresh(context.WithoutCancel(ctx), st.uid)
 			if err != nil {
 				return st.user, nil // the next call tries again, as auth's current
@@ -267,7 +292,11 @@ func (id *identity) resolve(ctx context.Context, vc *visitorCtx, st *identState,
 	if key == "" || vc.v == nil {
 		return nil
 	}
-	uid := vc.v.store.userOf(key)
+	uid, err := vc.v.store.userOf(ctx, key)
+	if err != nil {
+		st.done = false
+		return err
+	}
 	if uid == "" {
 		return nil
 	}
@@ -278,7 +307,10 @@ func (id *identity) resolve(ctx context.Context, vc *visitorCtx, st *identState,
 		return err
 	}
 	if u == nil { // the user is gone
-		vc.v.store.setUser(key, "")
+		if err := vc.v.store.setUser(ctx, key, ""); err != nil {
+			st.done = false
+			return err
+		}
 		id.closeKey(key)
 		return nil
 	}
@@ -336,7 +368,12 @@ func (id *identity) liveCheck(ctx context.Context) error {
 	if !done || uid == "" {
 		return nil
 	}
-	if vc.v.store.userOf(vc.current()) != uid {
+	now, err := vc.v.store.userOf(ctx, vc.current())
+	if err != nil {
+		log.Printf("hostengine: reading a live page's session from the store: %v", err)
+		return nil // the next check reads it again: a store's blip doesn't reload every page
+	}
+	if now != uid {
 		return errors.New("hostengine: the sign-in ended")
 	}
 	if id.recheck < 0 || time.Since(checked) < id.recheck {
@@ -594,41 +631,6 @@ func safeNext(next string) bool {
 	return true
 }
 
-// -- the store's sign-ins ---------------------------------------------------
-
-// userOf is who the session under key is signed in as; "" for no one.
-func (s *visits) userOf(key string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if v := s.live(key, time.Now()); v != nil {
-		return v.user
-	}
-	return ""
-}
-
-// setUser signs the session under key in as uid ("": out), making it (to
-// last ttl) when there is none.
-func (s *visits) setUser(key, uid string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v := s.live(key, time.Now())
-	if v == nil {
-		if uid == "" {
-			return
-		}
-		v = &visit{values: map[string]any{}, expires: time.Now().Add(VisitorTTL)}
-		s.m[key] = v
-	}
-	v.user = uid
-}
-
-// end removes the session under key: its values and its sign-in.
-func (s *visits) end(key string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.m, key)
-}
-
 // -- applying a result's identity writes --------------------------------------
 
 var errSignInOut = &host.Error{Code: "bad_result", Message: "a session write both signs in and out"}
@@ -679,7 +681,14 @@ func (v *visitors) writeIdentity(ctx context.Context, w *host.SessionWrite) erro
 	vc.mu.Lock()
 	live, key := vc.live || vc.w == nil, vc.key
 	vc.mu.Unlock()
-	signOut := w.SignOut && key != "" && v.store.userOf(key) != ""
+	signedIn := ""
+	if key != "" {
+		var err error
+		if signedIn, err = v.store.userOf(ctx, key); err != nil {
+			return err
+		}
+	}
+	signOut := w.SignOut && signedIn != ""
 	if (w.Cycle || w.SignIn != nil || signOut) && live {
 		return errCycleLive
 	}
@@ -708,22 +717,30 @@ func (v *visitors) writeIdentity(ctx context.Context, w *host.SessionWrite) erro
 	}
 	vc.mu.Lock()
 	old := vc.key
-	rotated := false
+	rotated, err := false, error(nil)
 	switch {
 	case signOut:
-		id.refresh(v.store.userOf(old))
-		v.store.end(old)
+		id.refresh(signedIn)
+		if err = v.store.end(ctx, old); err != nil {
+			break
+		}
 		vc.key, rotated = v.mint(vc), true
-		v.store.apply(vc.key, w.Set, w.Delete, VisitorTTL)
 		vc.ident.signedOut(vc.key)
+		err = v.store.apply(ctx, vc.key, w.Set, w.Delete, VisitorTTL)
 	default:
-		v.store.apply(old, w.Set, w.Delete, VisitorTTL)
+		if err = v.store.apply(ctx, old, w.Set, w.Delete, VisitorTTL); err != nil {
+			break
+		}
 		if w.Cycle || w.SignIn != nil {
 			vc.key, rotated = v.mint(vc), true
-			v.store.move(old, vc.key, VisitorTTL)
+			if err = v.store.move(ctx, old, vc.key, VisitorTTL); err != nil {
+				break
+			}
 		}
 		if w.SignIn != nil {
-			v.store.setUser(vc.key, w.SignIn.User)
+			if err = v.store.setUser(ctx, vc.key, w.SignIn.User); err != nil {
+				break
+			}
 			vc.ident.signedIn(vc.key, w.SignIn.User, u, ver)
 		}
 	}
@@ -731,7 +748,7 @@ func (v *visitors) writeIdentity(ctx context.Context, w *host.SessionWrite) erro
 	if rotated {
 		id.closeKey(old)
 	}
-	return nil
+	return err
 }
 
 // checkIdentityCap fails ready for a manifest using identity from a host

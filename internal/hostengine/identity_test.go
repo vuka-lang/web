@@ -554,9 +554,9 @@ func TestIdentityLiveCheck(t *testing.T) {
 		return host.LoadUserResult{}
 	}))
 	v := &visitors{store: newVisits(), ident: id}
-	v.store.setUser("k", "7")
 	vc := &visitorCtx{v: v, key: "k", live: true}
 	ctx := context.WithValue(context.Background(), visitorKey{}, vc)
+	v.store.setUser(ctx, "k", "7")
 	if u, err := id.current(ctx, vc); err != nil || u.ID != "7" {
 		t.Fatalf("current: %+v %v", u, err)
 	}
@@ -568,11 +568,11 @@ func TestIdentityLiveCheck(t *testing.T) {
 		t.Fatalf("perms changed: %v", err)
 	}
 	users["7"].Perms = []string{"a"}
-	v.store.setUser("k", "")
+	v.store.setUser(ctx, "k", "")
 	if err := id.liveCheck(ctx); err == nil || !strings.Contains(err.Error(), "sign-in ended") {
 		t.Fatalf("signed out: %v", err)
 	}
-	v.store.setUser("k", "7")
+	v.store.setUser(ctx, "k", "7")
 	delete(users, "7")
 	if err := id.liveCheck(ctx); err == nil || !strings.Contains(err.Error(), "gone") {
 		t.Fatalf("gone: %v", err)

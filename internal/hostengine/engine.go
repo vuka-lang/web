@@ -32,6 +32,7 @@ import (
 	"github.com/vuka-lang/web/v2/internal/islandhook"
 	"github.com/vuka-lang/web/v2/internal/joinhook"
 	"github.com/vuka-lang/web/v2/internal/stophook"
+	"github.com/vuka-lang/web/v2/internal/store"
 )
 
 // Config is what the engine runs with: cmd/vuka-engine's flags.
@@ -61,6 +62,9 @@ type Config struct {
 	Relay    string
 	LiveKey  string
 	Replicas int
+	// Store is the app's [server] store (storeconfig.go) when set here
+	// (--store); else its configuration's: memory, redis or db.
+	Store string
 
 	Log *log.Logger // nil: stderr
 
@@ -129,6 +133,7 @@ type engine struct {
 	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
 	rep      *replicas                    // the other engines serving the app (replicas.go); nil: none
+	store    store.Store                  // sessions, tokens, throttle, cron claims (storeconfig.go); nil before ready
 
 	// the manifest, once ready: its crons, which run_cron runs (crons.go)
 	manifest atomic.Pointer[host.Manifest]
@@ -243,6 +248,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	err := errors.Join(srv.Shutdown(sctx), app.Stop(sctx))
 	e.reads.close() // the pages are done with the database
 	e.rep.close()   // the other engines drop this one's presence
+	e.closeStore()
 	if stopped != nil {
 		// the pages closing unmount their instances: those reach the host
 		// before stop's reply
@@ -635,6 +641,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	defer func() {
 		if err != nil {
 			e.reads.close()
+			e.closeStore()
 		}
 	}()
 	m, err := manifest(file, fromReady)
@@ -691,6 +698,10 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if e.reads, err = openReads(ctx, m, e.config); err != nil {
 		return nil, nil, err
 	}
+	// the store under sessions, tokens, the throttle and cron claims (storeconfig.go)
+	if e.store, err = e.openStore(ctx, m, caps, rs); err != nil {
+		return nil, nil, err
+	}
 	hp := hostproto.Bridge{C: e.caller(conn), Caps: caps}
 	var hb host.HostBridge = hp
 	if e.reads != nil {
@@ -706,11 +717,12 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	// the app's routes, for its events' gates (identity.go)
 	var gates *host.App
 	if caps.Session { // visitor.go
-		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
+		v := &visitors{store: newVisitsOn(e.store), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
 		if caps.Identity { // identity.go
 			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.caller(conn), Caps: caps}); err != nil {
 				return nil, nil, err
 			}
+			v.ident.useStore(e.store, v.store.users)
 			v.routeGate = func(p string) *host.Gate { return gates.RouteGate(p) }
 			if err = v.withTokens(m, e.config); err != nil { // tokens.go
 				return nil, nil, err
@@ -731,6 +743,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		}
 		opts = append(opts, e.rep.options()...)
 	}
+	opts = append(opts, storeOptions(e.store, e.rep)...)
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
 	}

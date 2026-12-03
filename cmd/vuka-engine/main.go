@@ -42,6 +42,7 @@ func run(args []string) int {
 	})
 	fs.StringVar(&cfg.Compression, "compression", "", "how hard responses are compressed: a `level` from 1 (fastest) to 11 (smallest), or off (default the app's [server] compression, else 5)")
 	fs.Int64Var(&cfg.MaxBody, "max-body", 0, "the largest request body, in `bytes`; negative for no limit (default the app's [server] max_body, else 32 MiB)")
+	fs.StringVar(&cfg.Store, "store", "", "where sessions, sign-ins, tokens, the login throttle and cron claims are kept: `memory`, redis (the relay's) or db (the app's [db]); default the app's [server] store, else memory")
 	fs.BoolVar(&cfg.NoSecurityHeaders, "no-security-headers", false, "send no security headers (a proxy in front sets them); default the app's [server.headers]")
 	showVersion := fs.Bool("version", false, "print the engine's version (the web module's it was built from) and exit")
 	if err := fs.Parse(args); err != nil {
