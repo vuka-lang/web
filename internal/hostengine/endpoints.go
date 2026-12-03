@@ -106,6 +106,11 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 	if err := flashed(r, res); err != nil {
 		return err
 	}
+	if ep.Cache != nil { // pagecache.go
+		if done, err := serveRevalidated(w, r, res); done {
+			return err
+		}
+	}
 	return writeResponse(w, res)
 }
 

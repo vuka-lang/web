@@ -104,6 +104,8 @@ type engine struct {
 	mounted  *tracker                     // the instances mounted in the host, once ready
 	config   map[string]any               // the app's configuration, resolved at ready (config.go)
 	uploads  atomic.Pointer[host.Uploads] // the app's upload fields' files, once ready
+	cache    *pageCache                   // the app's page cache (pagecache.go); nil: none
+	caps     hostproto.Caps               // what the host declared, once ready
 	inflight inflight                     // the HTTP requests being served
 	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
@@ -474,7 +476,7 @@ func dial(ctx context.Context, path string, timeout time.Duration) (net.Conn, er
 	}
 }
 
-// handle answers the host's requests: ready, publish, stop.
+// handle answers the host's requests: ready, publish, cache_purge, stop.
 func (e *engine) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "ready":
@@ -515,10 +517,16 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if p.Topic == nil {
 			return nil, &host.Error{Code: "bad_params", Message: "publish: no topic"}
 		}
+		e.cache.purge(*p.Topic) // a cache tagged with the topic is stale now (pagecache.go)
 		if err := app.Broadcast(ctx, *p.Topic, p.Data); err != nil {
 			return nil, err
 		}
 		return nil, nil
+	case "cache_purge":
+		if e.app.Load() == nil {
+			return nil, &host.Error{Code: "not_ready", Message: "cache_purge before ready was answered"}
+		}
+		return cachePurge(e.cache, e.caps, params)
 	case "config":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "config before ready was answered"}
@@ -619,6 +627,10 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	}
 	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
+	e.caps = caps
+	if bridge, e.cache = e.pageCache(m, e.mounted); e.cache == nil { // pagecache.go
+		bridge = e.mounted
+	}
 	var opts []web.Option
 	// the app's routes, for its events' gates (identity.go)
 	var gates *host.App
@@ -649,6 +661,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	}
 	gates = ha
 	e.uploads.Store(ha.Uploads())
+	if e.cache != nil {
+		e.cache.bind(ha)
+	}
 	if err := app.Start(ctx); err != nil {
 		return nil, nil, err
 	}

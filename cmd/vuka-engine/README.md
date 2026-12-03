@@ -132,6 +132,9 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
   `ready_failed`. The built-ins `request` (`path`, `query`, `params`),
   `csrfToken`, `messages` (the flash messages, see `"flash"`) and `page` (`title`, `component`, `route`) need no host call
   and no cap; a route's optional `"title"` is its page's.
+- `"cache"`: the host may call `cache_purge` (see [The page
+  cache](#the-page-cache)). The engine keeps the caches a manifest
+  declares whatever the caps.
 
 ```json
 → {"id": 1, "method": "ready", "params": {"manifest": {…}, "caps": ["update", "resubscribe"]}}
@@ -143,6 +146,63 @@ lists those it uses. A host declaring none gets protocol v0's behaviour.
 ```json
 ← {"id": 8, "method": "guard", "params": {"guard": "signed_in", "component": "Account", "route": "/accounts/{id}", "url": "/accounts/7", "params": {"id": "7"}, "state": {"id": 7}}}
 → {"id": 8, "r": {"redirect": "/login?next=%2Faccounts%2F7"}}
+```
+
+### The page cache
+
+A route, or a GET endpoint, may declare
+`"cache": {"ttl": 60, "tags": ["products"], "personal": false}` — `ttl`
+in seconds (0.001 to 86400), `tags` optional, `personal` optional. The
+engine then keeps what the host answered in its memory and answers later
+hits from it with no host call, until the ttl passes or a purge names one
+of the entry's tags. Nothing the manifest doesn't declare is cached.
+
+- **A page** keeps its `mount` result, keyed by the route and the state its
+  URL bound (its URL-bound fields: a query parameter the page binds no
+  field from doesn't vary the key). Every load still renders, per request;
+  only the host's answer is kept, so the live token, `csrfToken` and the
+  visitor's flash `messages` are never cached into a page. The kept mount
+  seeds the instance, so the live join of a cached page makes no host call
+  either: the host first hears of the instance at its first `event`
+  (`info`, `update`, `load`), with the state the engine holds, and is never
+  sent the `unmount` of an instance it didn't mount. The page's `context`
+  calls are kept by the variable's name and the page's URL (and the
+  visitor, for a `personal` variable), its deferred `load` calls by the
+  group and the state they load from, both with the route's ttl and tags;
+  a result's `"refresh"` drops the kept values of the variables it names.
+  `guard` calls are never kept: a guarded route asks its guards on every
+  load.
+- **A personal page** is kept per visitor: its cache says
+  `"personal": true` (a mount that reads the visitor), or its page — its
+  component's tree, its layouts', the templates they call — reads a
+  `personal` variable of the host's. The visitor part of the key is a
+  digest of the visitor's id, session values and user, so a session write
+  is a new entry. The engine's own `csrfToken` and `messages` are read per
+  request and never make a page personal.
+- **An endpoint** keeps its response, keyed by the path and the query (and
+  the visitor when `personal`); a request's headers don't vary the key. A
+  kept response — and every 200 of a cached endpoint — is written as a
+  static file is: its `ETag` (the host's, else a hash of the body),
+  `Cache-Control: no-cache` unless the host set one, a 304 for a matching
+  `If-None-Match`, and HEAD and ranges answered.
+- **Never kept**: a result carrying anything beyond the state (and a
+  mount's topics and stream operations) — flash, a session write, presence
+  tracks, a push, field errors — or an endpoint's response other than a
+  plain 200: another status, a `Vary` header, `Cache-Control` with
+  `no-store` or `private`. The next hit calls the host again.
+- **Purges**: `cache_purge` (`{"tags": ["products"]}` →
+  `{"purged": 3}`; no tags drops every entry) under the `"cache"` cap; and a
+  `publish` on a topic drops the entries tagged with that topic, before
+  its broadcast is delivered.
+- **Memory**: at most 10,000 entries per engine, the oldest dropped first
+  past that; kept in the engine's memory alone, so a restart drops them
+  and engines don't share them. `--dev` keeps none (as a Go app's
+  development serves its frontend's files uncached): every load mounts,
+  and the engine logs once that it keeps no page cache.
+
+```json
+→ {"id": 3, "method": "cache_purge", "params": {"tags": ["products"]}}
+← {"id": 3, "r": {"purged": 2}}
 ```
 
 ### Endpoints
@@ -336,6 +396,6 @@ without is a reply to one of the receiver's. Replies may arrive in any
 order; a frame that breaks the framing closes the connection.
 
 The engine's `err` codes for the host's requests: `not_ready` (`publish`,
-`config` or `stop` before `ready` was answered), `already_ready`,
+`config`, `cache_purge` or `stop` before `ready` was answered), `already_ready`,
 `stopping`, `bad_params`, `bad_value` (`config`), `ready_failed`,
 `unknown_method`.

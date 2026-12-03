@@ -91,6 +91,10 @@ type Caps struct {
 	// attempts, and calls' visitors carry the signed-in user
 	// (vuka-lang/web#180, identity.go). It needs Session.
 	Identity bool
+	// Cache ("cache"): the host may call cache_purge, dropping the page
+	// cache's entries by tag (vuka-lang/web#202). The engine keeps the
+	// caches a manifest declares whatever the caps.
+	Cache bool
 }
 
 // The caps' names in ready's "caps".
@@ -113,6 +117,7 @@ const (
 	CapFormErrors  = "form_errors"
 	CapDeferred    = "deferred"
 	CapIdentity    = "identity"
+	CapCache       = "cache"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -161,6 +166,8 @@ func ParseCaps(names []string) Caps {
 			c.Crons = true
 		case CapIdentity:
 			c.Identity = true
+		case CapCache:
+			c.Cache = true
 		}
 	}
 	return c
@@ -228,6 +235,9 @@ func (c Caps) List() []string {
 	}
 	if c.Identity {
 		out = append(out, CapIdentity)
+	}
+	if c.Cache {
+		out = append(out, CapCache)
 	}
 	return out
 }
