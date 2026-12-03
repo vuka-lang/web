@@ -45,6 +45,23 @@ type Config struct {
 	// TLS ending at a proxy that doesn't say so, as auth.Config has it.
 	SecureCookie bool
 
+	// TrustedProxies, Compression ("1"–"11" or "off"), MaxBody (bytes;
+	// negative: none), NoSecurityHeaders and Headers are the app's [server]
+	// trusted_proxies, compression, max_body and headers
+	// (serversettings.go) when set here — the flags — else its
+	// configuration's.
+	TrustedProxies    []string
+	Compression       string
+	MaxBody           int64
+	NoSecurityHeaders bool
+	Headers           *web.SecurityHeaders
+
+	// Relay, LiveKey and Replicas are the app's [server] relay, live_key
+	// and replicas (replicas.go) when set here; else its configuration's.
+	Relay    string
+	LiveKey  string
+	Replicas int
+
 	Log *log.Logger // nil: stderr
 
 	// DialTimeout is how long the host's socket may take to accept the
@@ -111,6 +128,7 @@ type engine struct {
 	inflight inflight                     // the HTTP requests being served
 	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
+	rep      *replicas                    // the other engines serving the app (replicas.go); nil: none
 
 	// the manifest, once ready: its crons, which run_cron runs (crons.go)
 	manifest atomic.Pointer[host.Manifest]
@@ -224,6 +242,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	})
 	err := errors.Join(srv.Shutdown(sctx), app.Stop(sctx))
 	e.reads.close() // the pages are done with the database
+	e.rep.close()   // the other engines drop this one's presence
 	if stopped != nil {
 		// the pages closing unmount their instances: those reach the host
 		// before stop's reply
@@ -537,9 +556,17 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "cache_purge before ready was answered"}
 		}
-		return e.purgeAll(params) // kvcache.go
+		res, err := e.purgeAll(params) // kvcache.go
+		if err == nil {
+			e.rep.purged(purgeTags(params)) // and every other engine's (replicas.go)
+		}
+		return res, err
 	case "cache_get", "cache_set", "cache_delete", "cache_release":
-		return e.kvCall(ctx, method, params) // kvcache.go
+		res, err := e.kvCall(ctx, method, params) // kvcache.go
+		if err == nil && method == "cache_delete" {
+			e.rep.forgot(deletedKey(params)) // and every other engine's (replicas.go)
+		}
+		return res, err
 	case "config":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "config before ready was answered"}
@@ -648,6 +675,16 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 			}
 		}
 	}
+	// the production settings, a Go app's options (serversettings.go)
+	srvOpts, err := serverOptions(e.cfg, hosted(m, caps))
+	if err != nil {
+		return nil, nil, err
+	}
+	// several engines serving the app (replicas.go)
+	rs, err := replicaConfig(e.cfg, hosted(m, caps))
+	if err != nil {
+		return nil, nil, err
+	}
 	// the reads run between the tracker and the host (reads.go)
 	if e.reads, err = openReads(ctx, m, e.config); err != nil {
 		return nil, nil, err
@@ -680,6 +717,15 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err := checkIdentityCap(m, caps); err != nil {
 		return nil, nil, err
 	}
+	if rs.liveKey != nil {
+		opts = append(opts, web.LiveKey(rs.liveKey))
+	}
+	if rs.relay != "" {
+		if e.rep, err = newReplicas(ctx, rs, m.Name, e.logf); err != nil {
+			return nil, nil, err
+		}
+		opts = append(opts, e.rep.options()...)
+	}
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
 	}
@@ -687,8 +733,10 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		bridge = v0{bridge}
 	}
 	e.name = m.Name
+	opts = append(opts, srvOpts...)
 	app, ha, err := newApp(m, bridge, opts...)
 	if err != nil {
+		e.rep.close()
 		return nil, nil, err
 	}
 	gates = ha
@@ -696,7 +744,14 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if e.cache != nil {
 		e.cache.bind(ha)
 	}
+	if e.rep != nil {
+		e.rep.bind(ha.Presence(), e.purgeTopic, func(tags []string) { e.cache.purge(tags...); e.kv.purge(tags...) }, func(key string) { e.kv.delete(key) })
+		if err := e.rep.start(or(e.cfg.DialTimeout, 10*time.Second)); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := app.Start(ctx); err != nil {
+		e.rep.close()
 		return nil, nil, err
 	}
 	if addr == "" {
@@ -708,6 +763,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	ln, err = net.Listen("tcp", addr)
 	if err != nil {
 		app.Stop(context.Background())
+		e.rep.close()
 		return nil, nil, err
 	}
 	ln = connListener{ln, &e.conns}
