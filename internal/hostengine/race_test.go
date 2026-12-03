@@ -2,5 +2,5 @@
 
 package hostengine
 
-// raceEnabled: the race detector is on, its shadow memory in the RSS.
+// raceEnabled: the race detector is on.
 const raceEnabled = true

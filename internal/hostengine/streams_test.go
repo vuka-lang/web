@@ -283,6 +283,12 @@ var epStreams = []any{
 // size. The heap is sampled through the transfer; the process's peak
 // resident size is checked too.
 func TestStreamDownloadFlatMemory(t *testing.T) {
+	if raceEnabled {
+		// 100 MiB under the race detector takes the CPU from the suites
+		// running beside it (Chrome's time out); the store runs, without
+		// it, measure the transfer
+		t.Skip("measured without the race detector")
+	}
 	const total = 100
 	h := newSHost(t, streamManifest(t, map[string]any{"endpoints": epStreams}), "endpoints", "stream")
 	h.onRequest = func(_ int, req host.Request) (host.Response, producer) {
@@ -342,9 +348,7 @@ func TestStreamDownloadFlatMemory(t *testing.T) {
 	if grew > 32<<20 {
 		t.Fatalf("the heap grew %d MiB for a 100 MiB stream: the body was buffered", grew>>20)
 	}
-	// the race detector shadows what the stream touches: its RSS says
-	// nothing of buffering there, the heap above does
-	if rssGrew > 64<<20 && !raceEnabled {
+	if rssGrew > 64<<20 {
 		t.Fatalf("the peak RSS grew %d MiB for a 100 MiB stream", rssGrew>>20)
 	}
 }
