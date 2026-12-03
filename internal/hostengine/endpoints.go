@@ -100,6 +100,7 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 			req.Headers[strings.ToLower(h)] = strings.Join(vs, ", ")
 		}
 	}
+	forwardAuthorization(r, req.Headers) // api.go
 	res, err := rb.Request(r.Context(), req)
 	if err != nil {
 		return endpointError(err)

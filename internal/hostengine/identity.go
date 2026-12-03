@@ -75,6 +75,7 @@ type identity struct {
 	throttle    *loginthrottle.Throttler
 	calls       sync.Map // a call's ref → *callInfo, while it runs
 	app         *web.App
+	tok         *bearers // bearer tokens and JWTs (tokens.go)
 }
 
 func newIdentity(cfg *host.IdentityConfig, loader host.UserLoader) (*identity, error) {
@@ -233,6 +234,9 @@ type identState struct {
 // request and session (a cycle resolves it again), loaded again when its
 // permission version moved (auth's current). nil for anonymous.
 func (id *identity) current(ctx context.Context, vc *visitorCtx) (*host.User, error) {
+	if vc.bearer != nil { // a bearer credential signed the request in (tokens.go)
+		return vc.bearer.current(ctx, id), nil
+	}
 	key := vc.current()
 	st := &vc.ident
 	st.mu.Lock()
@@ -321,6 +325,9 @@ func (id *identity) liveCheck(ctx context.Context) error {
 	vc := visitorOf(ctx)
 	if vc == nil || vc.v == nil {
 		return nil
+	}
+	if vc.bearer != nil {
+		return id.bearerCheck(ctx, vc.bearer) // tokens.go
 	}
 	st := &vc.ident
 	st.mu.Lock()
@@ -527,6 +534,9 @@ func gateEndpoint(w http.ResponseWriter, r *http.Request, g *host.Gate) (refused
 		}
 		return true, nil
 	}
+	if err == web.Unauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer") // auth's wrapRoute
+	}
 	return true, err
 }
 
@@ -672,6 +682,9 @@ func (v *visitors) writeIdentity(ctx context.Context, w *host.SessionWrite) erro
 	signOut := w.SignOut && key != "" && v.store.userOf(key) != ""
 	if (w.Cycle || w.SignIn != nil || signOut) && live {
 		return errCycleLive
+	}
+	if key == "" && w.Login != nil && w.SignIn == nil && !w.SignOut && !w.Cycle && len(w.Set) == 0 && len(w.Delete) == 0 {
+		return id.attempt(ctx, vc, w.Login) // a token-only request's login (api.go): no session, the throttle counts it
 	}
 	if key == "" {
 		return errNoVisitor

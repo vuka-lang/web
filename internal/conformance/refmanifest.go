@@ -208,6 +208,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 	if _, ok := app.Files["vuka.toml"]; ok {
 		m["config_file"] = filepath.Join(dir, "vuka.toml")
 	}
+	if len(app.API) > 0 {
+		m["api"] = app.API // the manifest's api, as given
+	}
 	if app.Users != nil {
 		id := map[string]any{}
 		for k, v := range app.Identity {
