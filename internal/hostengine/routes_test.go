@@ -26,7 +26,7 @@ import (
 // linkCase is a link both pages write: Go's arguments, and the host's url
 // expression reading the same values from its state.
 type linkCase struct {
-	name string
+	name   string
 	goArgs []any
 	host   string
 	path   bool // routePath
