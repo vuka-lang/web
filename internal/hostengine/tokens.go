@@ -28,17 +28,19 @@ import (
 //   - An opaque token the engine issued (issue_token, auth's Issue):
 //     "vka_" and 32 random bytes, base64url. The engine keeps its
 //     SHA-256, never the token, with its user, name and expiry
-//     (identity.token_ttl, 30 days by default, or the call's ttl), in its
-//     memory as auth's MemoryTokens keeps them: lost when the engine
-//     exits — every client needs a new one after a restart — and not
-//     shared between engines. revoke_token deletes one; revoke_user
-//     every one of a user, with its sessions.
+//     (identity.token_ttl, 30 days by default, or the call's ttl), in the
+//     engine's store (tokenstore.go, #226): on memory, as auth's
+//     MemoryTokens keeps them — lost when the engine exits, not shared
+//     between engines —; on a shared store kept across restarts and
+//     taken by every engine. revoke_token deletes one; revoke_user ends
+//     every one of a user, with its sessions (its sign-in epoch, users.go).
 //   - A JWT another service issued, verified with the app's [jwt] table
 //     (internal/jwtverify, the rules auth.JWT applies): HS256 with key or
 //     RS256 with public_key, issuer, audience, leeway. Its "sub" is the
 //     user id load_user takes. A JWT keeps no state: it survives a
 //     restart, and revoke_user refuses the user's JWTs issued before it
-//     (by "iat"; one without iat, every one) — in this engine.
+//     (by "iat"; one without iat, every one) — on every engine sharing the
+//     store.
 //
 // The user is loaded as a session's is (load_user, the user cache). A
 // credential that doesn't verify — malformed, unknown, expired, revoked,
@@ -55,13 +57,10 @@ var errBadToken = &web.Error{Status: http.StatusUnauthorized, Message: "invalid 
 
 // bearers is the identity's bearer machinery.
 type bearers struct {
-	store  *tokenStore
-	ttl    time.Duration
-	jwt    *jwtverify.Config // nil: JWTs refused
-	visits *visits           // the sessions revoke_user ends
-
-	mu     sync.Mutex
-	epochs map[string]time.Time // uid → revoked at (auth's epochs)
+	store *tokenStore
+	ttl   time.Duration
+	jwt   *jwtverify.Config // nil: JWTs refused
+	users *userRecs         // revoke_user's epochs (users.go)
 }
 
 // bearerState is a request's bearer sign-in, kept on its visitorCtx.
@@ -93,7 +92,7 @@ func (v *visitors) withTokens(m *host.Manifest, cfg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	b := &bearers{store: newTokenStore(), ttl: ttl, visits: v.store, epochs: map[string]time.Time{}}
+	b := &bearers{store: &tokenStore{st: v.store.st, users: v.ident.users}, ttl: ttl, users: v.ident.users}
 	if m.JWTDeclared() {
 		if b.jwt, err = jwtConfig(cfg); err != nil {
 			return err
@@ -160,63 +159,10 @@ func rsaPublicKey(s string) (*rsa.PublicKey, error) {
 	return rk, nil
 }
 
-// -- the token store (auth's MemoryTokens) ---------------------------------
-
-type tokenStore struct {
-	mu    sync.Mutex
-	m     map[string]tokenEntry
-	saves int
-}
-
-type tokenEntry struct {
-	user, name       string
-	created, expires time.Time
-}
-
-func newTokenStore() *tokenStore { return &tokenStore{m: map[string]tokenEntry{}} }
-
-func (s *tokenStore) get(key string) (tokenEntry, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	t, ok := s.m[key]
-	return t, ok
-}
-
-func (s *tokenStore) save(key string, t tokenEntry) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.m[key] = t
-	if s.saves++; s.saves%1000 == 0 {
-		now := time.Now()
-		for k, v := range s.m {
-			if now.After(v.expires) {
-				delete(s.m, k)
-			}
-		}
-	}
-}
-
-func (s *tokenStore) delete(key string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.m, key)
-}
-
-func (s *tokenStore) deleteUser(uid string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for k, v := range s.m {
-		if v.user == uid {
-			delete(s.m, k)
-		}
-	}
-}
-
-func (b *bearers) revoked(uid string, iat time.Time) bool {
-	b.mu.Lock()
-	at, ok := b.epochs[uid]
-	b.mu.Unlock()
-	return ok && (iat.IsZero() || !iat.After(at))
+// revoked reports whether uid's credentials issued at iat were revoked
+// since (revoke_user, on any engine of a shared store).
+func (b *bearers) revoked(ctx context.Context, uid string, iat time.Time) bool {
+	return b.users.revoked(ctx, uid, iat)
 }
 
 // wellFormedToken reports whether tok could be an issued token.
@@ -256,7 +202,10 @@ func (id *identity) verifyToken(ctx context.Context, b *bearerState, tok string)
 		return errBadToken
 	}
 	key := storeKey(tok)
-	t, ok := id.tok.store.get(key)
+	t, ok, err := id.tok.store.get(ctx, key)
+	if err != nil {
+		return err
+	}
 	if !ok || time.Now().After(t.expires) {
 		if ok {
 			id.closeBearer(func(s *bearerState) bool { return s.key == key })
@@ -275,7 +224,7 @@ func (id *identity) verifyJWT(ctx context.Context, b *bearerState, tok string) e
 		return errBadToken
 	}
 	b.exp, b.iat = c.Expires(), c.Issued()
-	if id.tok.revoked(c.Sub, b.iat) {
+	if id.tok.revoked(ctx, c.Sub, b.iat) {
 		return errBadToken
 	}
 	return id.bearerUser(ctx, b, viaJWT, "", c.Sub)
@@ -312,12 +261,16 @@ func (b *bearerState) current(ctx context.Context, id *identity) *host.User {
 // stillValid reports whether b's credential still signs in (auth's
 // stillValid): the token kept and not expired, the JWT not expired nor
 // revoked.
-func (id *identity) stillValid(b *bearerState) bool {
+func (id *identity) stillValid(ctx context.Context, b *bearerState) bool {
 	now := time.Now()
 	if b.via == viaJWT {
-		return now.Before(b.exp) && !id.tok.revoked(b.uid, b.iat)
+		return now.Before(b.exp) && !id.tok.revoked(ctx, b.uid, b.iat)
 	}
-	t, ok := id.tok.store.get(b.key)
+	t, ok, err := id.tok.store.get(ctx, b.key)
+	if err != nil {
+		log.Printf("hostengine: reading a live page's token from the store: %v", err)
+		return true // the next check reads it again
+	}
 	return ok && t.user == b.uid && now.Before(t.expires)
 }
 
@@ -325,7 +278,7 @@ func (id *identity) stillValid(b *bearerState) bool {
 // signed it in: closed once the credential ends, and every live_recheck
 // once its user, loaded afresh, is gone or has other perms or roles.
 func (id *identity) bearerCheck(ctx context.Context, b *bearerState) error {
-	if !id.stillValid(b) {
+	if !id.stillValid(ctx, b) {
 		return errors.New("hostengine: the bearer credential ended")
 	}
 	b.mu.Lock()
@@ -401,7 +354,11 @@ func (e *engine) tokenCall(method string, params json.RawMessage) (any, error) {
 			return nil, &host.Error{Code: "bad_params", Message: "revoke_token: not a token the engine issues (\"" + host.TokenPrefix + "…\")"}
 		}
 		key := storeKey(p.Token)
-		id.tok.store.delete(key)
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		defer cancel()
+		if err := id.tok.store.delete(ctx, key); err != nil {
+			return nil, err
+		}
 		id.closeBearer(func(s *bearerState) bool { return s.key == key })
 		return nil, nil
 	}
@@ -412,8 +369,7 @@ func (e *engine) tokenCall(method string, params json.RawMessage) (any, error) {
 	if p.ID == "" {
 		return nil, &host.Error{Code: "bad_params", Message: "revoke_user: no id"}
 	}
-	id.revokeUser(p.ID)
-	return nil, nil
+	return nil, id.revokeUser(p.ID)
 }
 
 // issue makes a bearer token for p.User (auth's Issue): returned once,
@@ -432,22 +388,31 @@ func (id *identity) issue(p host.IssueTokenRequest) (host.IssueTokenResult, erro
 	}
 	tok, now := host.TokenPrefix+newSecret(), time.Now()
 	exp := now.Add(ttl)
-	id.tok.store.save(storeKey(tok), tokenEntry{user: p.User, name: p.Name, created: now, expires: exp})
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	if err := id.tok.store.save(ctx, storeKey(tok), tokenEntry{user: p.User, name: p.Name, created: now, expires: exp}); err != nil {
+		return host.IssueTokenResult{}, err
+	}
 	return host.IssueTokenResult{Token: tok, Expires: exp.UTC().Format(time.RFC3339), ExpiresIn: int64(ttl / time.Second)}, nil
 }
 
-// revokeUser ends every sign-in of uid (auth's RevokeUser): its tokens
-// deleted, its JWTs issued before now refused, its cached copy dropped,
-// the sessions signed in as it ended, and its live pages closed.
-func (id *identity) revokeUser(uid string) {
-	id.tok.mu.Lock()
-	id.tok.epochs[uid] = time.Now()
-	id.tok.mu.Unlock()
-	id.refresh(uid)
-	id.tok.store.deleteUser(uid)
-	ended := id.tok.visits.endUser(uid)
+// revokeUser ends every sign-in of uid (auth's RevokeUser): its sign-in
+// epoch moved on the store — its tokens and the sessions signed in as it
+// sign nobody in from now on, on every engine sharing the store, and its
+// JWTs issued before now are refused —, its version moved and cached copy
+// dropped, and this engine's live pages of it closed (another engine's
+// close at their next call or check).
+func (id *identity) revokeUser(uid string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	if err := id.users.move(ctx, uid, true); err != nil {
+		return err
+	}
+	if id.cache != nil {
+		id.cache.drop(uid)
+	}
 	if id.app == nil {
-		return
+		return nil
 	}
 	id.app.CloseLive(func(ctx context.Context) bool {
 		vc := visitorOf(ctx)
@@ -457,20 +422,7 @@ func (id *identity) revokeUser(uid string) {
 		if vc.bearer != nil {
 			return vc.bearer.uid == uid
 		}
-		return ended[vc.current()]
+		return vc.ident.signedInAs() == uid
 	})
-}
-
-// endUser ends the sessions signed in as uid, returning their keys.
-func (s *visits) endUser(uid string) map[string]bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := map[string]bool{}
-	for k, v := range s.m {
-		if v.user == uid {
-			delete(s.m, k)
-			out[k] = true
-		}
-	}
-	return out
+	return nil
 }

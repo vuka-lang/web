@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -37,93 +36,6 @@ const VisitorCookie = "vk_visitor"
 // VisitorTTL is how long a visitor's session lasts from its cookie being
 // set: auth's SessionTTL default.
 const VisitorTTL = 14 * 24 * time.Hour
-
-// visits is the sessions' values, in the engine's memory as Go's
-// auth.MemorySessions keeps its sessions: lost when the engine exits, and
-// not shared between engines. A session's entry is made by its first
-// write; a visitor who never had a value set has none.
-type visits struct {
-	mu     sync.Mutex
-	m      map[string]*visit
-	writes int
-}
-
-type visit struct {
-	values  map[string]any
-	expires time.Time
-	user    string // who the session is signed in as (identity.go); "" for no one
-}
-
-func newVisits() *visits { return &visits{m: map[string]*visit{}} }
-
-// values is a copy of the values of the session under key: an empty map
-// for none, or one that ended (which is dropped).
-func (s *visits) values(key string) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v := s.live(key, time.Now())
-	if v == nil {
-		return map[string]any{}
-	}
-	return maps.Clone(v.values)
-}
-
-// live is key's session when it hasn't ended; s.mu held.
-func (s *visits) live(key string, now time.Time) *visit {
-	v := s.m[key]
-	if v != nil && now.After(v.expires) {
-		delete(s.m, key)
-		return nil
-	}
-	return v
-}
-
-// ended reports whether key's session ended, dropping it.
-func (s *visits) ended(key string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v := s.m[key]
-	return v != nil && s.live(key, time.Now()) == nil
-}
-
-// apply sets and deletes values of key's session, making it (to last
-// ttl) when it has none.
-func (s *visits) apply(key string, set map[string]any, del []string, ttl time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	v := s.live(key, now)
-	if v == nil {
-		if len(set) == 0 {
-			return
-		}
-		v = &visit{values: map[string]any{}, expires: now.Add(ttl)}
-		s.m[key] = v
-	}
-	maps.Copy(v.values, set)
-	for _, k := range del {
-		delete(v.values, k)
-	}
-	if s.writes++; s.writes%1000 == 0 { // drop the ended now and then
-		for k, v := range s.m {
-			if now.After(v.expires) {
-				delete(s.m, k)
-			}
-		}
-	}
-}
-
-// move gives the session under from the key to, for ttl from now.
-func (s *visits) move(from, to string, ttl time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v := s.live(from, time.Now())
-	delete(s.m, from)
-	if v != nil {
-		v.expires = time.Now().Add(ttl)
-		s.m[to] = v
-	}
-}
 
 // visitors is the engine's session machinery: the middleware reading and
 // setting the cookie, the bridge filling calls' visitor and applying
@@ -207,8 +119,15 @@ func (v *visitors) middleware(next http.Handler) http.Handler {
 		vc := &visitorCtx{v: v, w: w, r: r, live: r.Header.Get("X-Vuka-Live") != "" || r.Header.Get("Upgrade") != ""}
 		if c, err := r.Cookie(VisitorCookie); err == nil && wellFormed(c.Value) {
 			vc.key = storeKey(c.Value)
-			if v.store.ended(vc.key) && !vc.live {
-				vc.key = ""
+			if !vc.live {
+				ended, err := v.store.ended(r.Context(), vc.key)
+				if err != nil {
+					v.storeDown(w, r, err) // sessions.go
+					return
+				}
+				if ended {
+					vc.key = ""
+				}
 			}
 		}
 		if v.ident != nil {
@@ -217,12 +136,20 @@ func (v *visitors) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if vc.key == "" && !vc.live && vc.bearer == nil && !tokenOnly(r) && (v.asset == nil || !v.asset(r)) {
+		if vc.key == "" && !vc.live && vc.bearer == nil && !tokenOnly(r) && (v.asset == nil || !v.asset(r)) && crossOrigin.Check(r) == nil {
 			vc.key = v.mint(vc)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), visitorKey{}, vc)))
 	})
 }
+
+// crossOrigin is the app's cross-origin check (web.CSRF) without its
+// trusted origins: an unsafe request another site's page sent, which the
+// app refuses. Such a request mints no session: a browser leaves a Lax
+// cookie off another site's POST, and a cookie set on the refusal would
+// replace the visitor's session with an empty one, as a Go app's refusal
+// (whose session cookie is set by a sign-in only) never does.
+var crossOrigin = http.NewCrossOriginProtection()
 
 // mint sets a new session cookie on vc's response, and returns its key.
 func (v *visitors) mint(vc *visitorCtx) string {
@@ -262,10 +189,7 @@ func (v *visitors) visitor(ctx context.Context) (*host.Visitor, error) {
 	}
 	key := vc.current()
 	out := &host.Visitor{ID: key, Values: map[string]any{}}
-	if key != "" {
-		out.Values = v.store.values(key)
-	}
-	if v.ident != nil {
+	if v.ident != nil { // first: a sign-in revoked since ends its session, values and all
 		u, err := v.ident.current(ctx, vc)
 		if err != nil {
 			return nil, err
@@ -273,6 +197,12 @@ func (v *visitors) visitor(ctx context.Context) (*host.Visitor, error) {
 		out.User = u
 		if ci := callOf(ctx); ci != nil {
 			out.Call = ci.ref
+		}
+	}
+	if key != "" {
+		var err error
+		if out.Values, err = v.store.values(ctx, key); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
@@ -309,11 +239,17 @@ func (v *visitors) write(ctx context.Context, w *host.SessionWrite) error {
 		vc.mu.Unlock()
 		return errNoVisitor
 	}
-	v.store.apply(vc.key, w.Set, w.Delete, VisitorTTL)
+	if err := v.store.apply(ctx, vc.key, w.Set, w.Delete, VisitorTTL); err != nil {
+		vc.mu.Unlock()
+		return err
+	}
 	old := vc.key
 	if w.Cycle {
 		vc.key = v.mint(vc)
-		v.store.move(old, vc.key, VisitorTTL)
+		if err := v.store.move(ctx, old, vc.key, VisitorTTL); err != nil {
+			vc.mu.Unlock()
+			return err
+		}
 	}
 	vc.mu.Unlock()
 	if w.Cycle && v.app != nil {

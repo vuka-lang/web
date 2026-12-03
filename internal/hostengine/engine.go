@@ -32,6 +32,7 @@ import (
 	"github.com/vuka-lang/web/v2/internal/islandhook"
 	"github.com/vuka-lang/web/v2/internal/joinhook"
 	"github.com/vuka-lang/web/v2/internal/stophook"
+	"github.com/vuka-lang/web/v2/internal/store"
 )
 
 // Config is what the engine runs with: cmd/vuka-engine's flags.
@@ -56,11 +57,19 @@ type Config struct {
 	NoSecurityHeaders bool
 	Headers           *web.SecurityHeaders
 
+	// Health and Metrics are the app's [server] health and metrics
+	// (observe.go) when set here — the flags — else its configuration's:
+	// a path, an address of their own for metrics, or "off".
+	Health, Metrics string
+
 	// Relay, LiveKey and Replicas are the app's [server] relay, live_key
 	// and replicas (replicas.go) when set here; else its configuration's.
 	Relay    string
 	LiveKey  string
 	Replicas int
+	// Store is the app's [server] store (storeconfig.go) when set here
+	// (--store); else its configuration's: memory, redis or db.
+	Store string
 
 	Log *log.Logger // nil: stderr
 
@@ -129,6 +138,7 @@ type engine struct {
 	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
 	rep      *replicas                    // the other engines serving the app (replicas.go); nil: none
+	store    store.Store                  // sessions, tokens, throttle, cron claims (storeconfig.go); nil before ready
 
 	// the manifest, once ready: its crons, which run_cron runs (crons.go)
 	manifest atomic.Pointer[host.Manifest]
@@ -136,6 +146,8 @@ type engine struct {
 	procs processes // the host's connections beyond the first (processes.go)
 
 	streams atomic.Pointer[streams] // the requests a host streams to or reads (streams.go), once ready
+
+	obs *observer // health and metrics (observe.go); nil: neither
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -227,6 +239,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	sctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	e.procs.stopping() // no more host connections dialed (processes.go)
+	e.obs.close()      // readiness answers down (observe.go)
 	srv.RegisterOnShutdown(func() { stophook.Close(app) })
 	if sts := e.streams.Load(); sts != nil {
 		srv.RegisterOnShutdown(sts.shutdown) // the event streams end (streams.go)
@@ -248,6 +261,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	err := errors.Join(srv.Shutdown(sctx), app.Stop(sctx))
 	e.reads.close() // the pages are done with the database
 	e.rep.close()   // the other engines drop this one's presence
+	e.closeStore()
 	if stopped != nil {
 		// the pages closing unmount their instances: those reach the host
 		// before stop's reply
@@ -642,6 +656,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	defer func() {
 		if err != nil {
 			e.reads.close()
+			e.closeStore()
 		}
 	}()
 	m, err := manifest(file, fromReady)
@@ -692,6 +707,10 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err != nil {
 		return nil, nil, err
 	}
+	// health and metrics (observe.go)
+	if e.obs, err = newObserver(e, m, hosted(m, caps)); err != nil {
+		return nil, nil, err
+	}
 	// several engines serving the app (replicas.go)
 	rs, err := replicaConfig(e.cfg, hosted(m, caps))
 	if err != nil {
@@ -701,7 +720,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if e.reads, err = openReads(ctx, m, e.config); err != nil {
 		return nil, nil, err
 	}
-	hp := hostproto.Bridge{C: e.caller(conn), Caps: caps}
+	// the store under sessions, tokens, the throttle and cron claims (storeconfig.go)
+	if e.store, err = e.openStore(ctx, m, caps, rs); err != nil {
+		return nil, nil, err
+	}
+	hp := hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}
 	var hb host.HostBridge = hp
 	if e.reads != nil {
 		hb = &readsBridge{Bridge: hp, rd: e.reads}
@@ -716,11 +739,12 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	// the app's routes, for its events' gates (identity.go)
 	var gates *host.App
 	if caps.Session { // visitor.go
-		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
+		v := &visitors{store: newVisitsOn(e.store), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
 		if caps.Identity { // identity.go
-			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.caller(conn), Caps: caps}); err != nil {
+			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}); err != nil {
 				return nil, nil, err
 			}
+			v.ident.useStore(e.store, v.store.users)
 			v.routeGate = func(p string) *host.Gate { return gates.RouteGate(p) }
 			if err = v.withTokens(m, e.config); err != nil { // tokens.go
 				return nil, nil, err
@@ -741,6 +765,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		}
 		opts = append(opts, e.rep.options()...)
 	}
+	opts = append(opts, storeOptions(e.store, e.rep)...)
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
 	}
@@ -761,6 +786,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	e.uploads.Store(ha.Uploads())
 	if e.cache != nil {
 		e.cache.bind(ha)
+		e.cache.obs = e.obs
 	}
 	if e.rep != nil {
 		e.rep.bind(ha.Presence(), e.purgeTopic, func(tags []string) { e.cache.purge(tags...); e.kv.purge(tags...) }, func(key string) { e.kv.delete(key) })
@@ -784,10 +810,16 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		e.rep.close()
 		return nil, nil, err
 	}
+	if err = e.obs.listen(); err != nil {
+		ln.Close()
+		app.Stop(context.Background())
+		e.rep.close()
+		return nil, nil, err
+	}
 	ln = connListener{ln, &e.conns}
 	e.manifest.Store(m)
 	e.app.Store(app)
-	return &http.Server{Handler: e.inflight.wrap(app.Handler()), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
+	return &http.Server{Handler: e.inflight.wrap(e.obs.wrap(app.Handler())), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
 }
 
 // manifest is the host's manifest: the file's when there is one — what

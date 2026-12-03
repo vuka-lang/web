@@ -342,7 +342,9 @@ func TestStreamDownloadFlatMemory(t *testing.T) {
 	if grew > 32<<20 {
 		t.Fatalf("the heap grew %d MiB for a 100 MiB stream: the body was buffered", grew>>20)
 	}
-	if rssGrew > 64<<20 {
+	// the race detector shadows what the stream touches: its RSS says
+	// nothing of buffering there, the heap above does
+	if rssGrew > 64<<20 && !raceEnabled {
 		t.Fatalf("the peak RSS grew %d MiB for a 100 MiB stream", rssGrew>>20)
 	}
 }
@@ -408,7 +410,14 @@ func TestStreamCancelOnDisconnect(t *testing.T) {
 // An event stream delivers each event as the host yields it — the next
 // isn't produced until the client read the one before — with an event
 // stream's headers, uncompressed, and the engine's heartbeat in the quiet.
+// With metrics on, the requests' recording writer flushes it as the
+// engine's own does (observe.go).
 func TestStreamSSE(t *testing.T) {
+	t.Run("plain", func(t *testing.T) { testStreamSSE(t, Config{}) })
+	t.Run("metrics", func(t *testing.T) { testStreamSSE(t, Config{Metrics: "/metrics"}) })
+}
+
+func testStreamSSE(t *testing.T, cfg Config) {
 	h := newSHost(t, streamManifest(t, map[string]any{"endpoints": epStreams}), "endpoints", "stream")
 	read := make(chan string)
 	h.onRequest = func(_ int, req host.Request) (host.Response, producer) {
@@ -428,7 +437,7 @@ func TestStreamSSE(t *testing.T) {
 			return []byte(fmt.Sprintf("data: event %d\n\n", i)), true, nil
 		}
 	}
-	base := startSEngine(t, h, Config{})
+	base := startSEngine(t, h, cfg)
 	req, _ := http.NewRequest("GET", base+"/events", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	res, err := http.DefaultClient.Do(req)

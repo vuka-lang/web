@@ -210,6 +210,8 @@ type hub struct {
 
 	joinTimeout, idleTimeout, checkEvery, trimAfter time.Duration
 	maxConns, maxPerIP, maxPerTok                   int
+
+	published, delivered atomic.Uint64 // deliver's messages and the connections handed them (obshook.go)
 }
 
 type hubShard struct {
@@ -371,6 +373,8 @@ func (h *hub) deliver(topic string, msg any) {
 		}
 		sh.mu.Unlock()
 	}
+	h.published.Add(1)
+	h.delivered.Add(uint64(len(to)))
 	// Several takers of one publish meet in a BroadcastGroup, so pages
 	// sharing a BroadcastKey render it once (vuka-lang/ui#137).
 	var share *sharedBatch

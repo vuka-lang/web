@@ -29,6 +29,8 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 | `--trusted-proxies <cidrs>` | the proxies in front of the engine, comma-separated CIDRs or addresses; default the app's `[server] trusted_proxies` (see [Production settings](#production-settings)) |
 | `--compression <level>` | how hard responses are compressed, 1 (fastest) to 11 (smallest), or `off`; default the app's `[server] compression`, else 5 |
 | `--max-body <bytes>` | the largest request body, negative for no limit; default the app's `[server] max_body`, else 32 MiB |
+| `--health <path>` | the health endpoint's path, or `off`; default the app's `[server] health`, else `/healthz` (see [Health and metrics](#health-and-metrics)) |
+| `--metrics <where>` | Prometheus metrics: a path of the app's port (`/metrics`), an address of their own (`:9100`), or `off`; default the app's `[server] metrics`, else off |
 | `--no-security-headers` | send none of the security headers (a proxy in front sets them); default the app's `[server.headers]` |
 | `--dev` | development (`VUKA_DEV=1` for the web app): internal errors in responses, the readable runtime, the toolbar, and each `err` frame the host answers with logged with its code and message |
 | `--version` | print `vuka-engine <version>` — the version of the web module it was built from (a pseudo-version for a commit, `(devel)` when unknown) — and exit; `vuka version` reads it to warn when the engine and `vuka` drift apart |
@@ -516,18 +518,108 @@ Through the relay (the channel `vuka:<app>`):
   every engine's members. An engine that stops says so, and one not heard
   from for 30s leaves with its members.
 - **crons**: each tick is claimed with `SET vuka:<app>:cron:<name>:<tick>
-  NX PX 3600000`, so one engine runs it.
+  <holder> NX PX 3600000` — a lease of the store seam's on the relay —
+  so one engine runs it.
 
 What stays an engine's own: its live pages and their sockets (the load
 balancer must keep a socket on the engine that accepted it — any balancer
 does for a WebSocket; the event-stream fallback needs affinity), parked
-pages awaiting their rejoin, the visitors' sessions and sign-ins and the
-login throttle (route a visitor to one engine — cookie or address
-affinity — or they sign in again on another), uploads, both caches'
-values, and its host's workers and processes. `ready` fails on
+pages awaiting their rejoin, uploads, both caches' values, and its host's
+workers and processes — and, on the default memory store, the visitors'
+sessions and sign-ins, tokens and the login throttle (route a visitor to
+one engine — cookie or address affinity — or they sign in again on
+another; a shared store below removes that). `ready` fails on
 `replicas` above 1 without a relay, a relay without a `live_key`, a
 `live_key` under 32 bytes, a URL that isn't `redis://` or `rediss://`,
 and a relay that doesn't answer.
+
+### The store
+
+Where the engine keeps what outlives a request (#226): the visitors'
+sessions and sign-ins, users' versions and revocations, opaque tokens,
+the login throttle's counts and — without a relay — cron tick claims. The
+app's `[server] store` (`SERVER_STORE`, `--store`; the host declares it
+beside `relay`):
+
+| `store` | where | restart | engines |
+|---|---|---|---|
+| `memory` (default) | the engine's memory | signs everyone out, ends tokens | each its own |
+| `redis` | the relay's Redis, keys `vuka:<app>:…` | kept | shared |
+| `db` | the table `vuka_store` of the app's `[db]` database (SQLite, PostgreSQL, MySQL; made when missing) | kept | shared |
+
+`ready` fails on `redis` without a `relay` (and so a `live_key`), on `db`
+without a `[db]` url, and on another value. On a shared store a sign-in,
+a session's values, a token and the throttle's counts are every engine's
+— a visitor needs no affinity, only its socket does — and a sign-out,
+`refresh_user` or `revoke_user` on one engine reaches the next call on
+every other (a live page elsewhere is refused at its next event, closed
+at its next check). The page cache and the shared cache's values stay
+each engine's memory. A store that can't be reached answers a request
+needing the session 503, lets a login through unthrottled (logged), and
+skips a cron tick (logged). The store holds hashes, never a cookie or a
+token; a session's values are the app's data — protect the store as the
+database. `internal/store` is the seam: get/set with a ttl,
+compare-and-swap, delete, leases (acquire, renew, release), a watch on
+the memory backend.
+
+### Health and metrics
+
+A load balancer's probe and a Prometheus scrape are the engine's to
+answer: the host is never called for them, beyond the readiness check's
+ping. The host's SDK declares the two keys beside `addr`.
+
+```toml
+[server]
+health  = "/healthz"   # the default; false: none. SERVER_HEALTH
+metrics = ":9100"      # off by default; "/metrics" (or true) on the app's port. SERVER_METRICS
+```
+
+- **Readiness**, `GET <health>`: the engine serving and its host
+  answering. The engine sends `ping` over each connection to the host —
+  every process's, not through the calls' queue, so a busy host isn't a
+  down one — and counts those answering within 750ms; probes within a
+  second of one share its answer. The JSON is what a Go app's `ormweb`
+  health route answers: `{"status": "ok", "host": {"processes": 2,
+  "answering": 2}}` (200), `"degraded"` when some processes don't answer
+  (200), `"down"` when none does or the engine is stopping (503).
+- **Liveness**, `GET <health>/live`: `{"status": "ok"}` while the engine
+  serves; no host call.
+- Both are answered before the app: no session cookie, no compression, no
+  request log, `Cache-Control: no-store`, and not counted in the request
+  metrics. A manifest route or endpoint at the path keeps it, and the
+  engine logs that it serves no health endpoint.
+- **Metrics** are the Prometheus text format (version 0.0.4). Off, nothing
+  is recorded: neither the requests, the host's calls nor the caches are
+  wrapped. On the app's port they are public like any page: prefer an
+  address of their own, or a proxy rule keeping the path internal.
+- Every counter is the engine's: a host serving from several processes is
+  counted once, by the engine that schedules its calls.
+
+| metric | type | labels |
+|---|---|---|
+| `vuka_http_requests_total` | counter | `route`, `method`, `code` |
+| `vuka_http_request_duration_seconds` | histogram | `route`, `method` (live sockets and event streams not timed) |
+| `vuka_http_requests_in_flight` | gauge | |
+| `vuka_host_calls_total` | counter | `method` |
+| `vuka_host_call_duration_seconds` | histogram | `method` (from the call to the reply, waiting for a process included) |
+| `vuka_host_call_errors_total` | counter | `method`, `code` |
+| `vuka_host_processes`, `vuka_host_processes_target`, `vuka_host_process_concurrency` | gauge | |
+| `vuka_host_process_calls_in_flight` | gauge | `process` (its index) |
+| `vuka_host_calls_waiting` | gauge | calls waiting for a process: every one at its concurrency |
+| `vuka_host_calls_queued` | gauge | calls waiting behind their session's call in flight |
+| `vuka_cache_requests_total` | counter | `cache` (`page`, `kv`), `result` (`hit`, `miss`) |
+| `vuka_cache_entries` | gauge | `cache` |
+| `vuka_live_connections` | gauge | `transport` (`websocket`, `sse`) |
+| `vuka_live_joined`, `vuka_live_parked` | gauge | |
+| `vuka_broadcasts_total`, `vuka_broadcast_deliveries_total` | counter | (deliveries: the connections the messages were handed to) |
+| `vuka_cron_runs_total` | counter | `cron`, `outcome` (`ok`, `error`) |
+
+Labels are bounded: `route` is the manifest route's or endpoint's path as
+written (`/items/{id}`), `/_vuka/live`, `/_vuka/` (the engine's other
+paths) or `other` (a static file, a path nothing serves) — never a
+request's own path or query, which may carry an id or a token; `method` is
+a standard method or `other`; a host's error `code` outside the
+protocol's is `other`.
 
 ### Islands
 
@@ -560,6 +652,10 @@ Frames are a 4-byte big-endian length and one JSON object (at most
 its own requests, so a frame with `method` is the peer's request and one
 without is a reply to one of the receiver's. Replies may arrive in any
 order; a frame that breaks the framing closes the connection.
+
+`ping` (`{}` → `{}`) is the engine's readiness check; a host answers it
+at once, off the work of its calls. A host predating it answers
+`unknown_method`, which counts as answering.
 
 The engine's `err` codes for the host's requests: `not_ready` (`publish`,
 `config`, `cache_purge` or `stop` before `ready` was answered), `already_ready`,

@@ -350,6 +350,8 @@ func (b Bridge) Unmount(_ context.Context, req host.UnmountRequest) error {
 func Serve(b host.HostBridge) Handler {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
+		case "ping": // the health endpoint's readiness check (observe.go): answered at once
+			return struct{}{}, nil
 		case "mount":
 			var req host.MountRequest
 			if err := unmarshal(params, &req); err != nil {
