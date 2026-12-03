@@ -618,6 +618,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err := checkDeferredCap(m, caps); err != nil {
 		return nil, nil, err
 	}
+	if err := checkFormsCap(m, caps); err != nil { // forms.go
+		return nil, nil, err
+	}
 	if err := checkCrons(m, caps); err != nil { // crons.go
 		return nil, nil, err
 	}
@@ -789,6 +792,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	}
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m)...)
+	base = append(base, formsConfig(m)...) // forms.go
 	app := web.New(append(base, opts...)...)
 	var head []ui.Node
 	if m.UsesKit() {
