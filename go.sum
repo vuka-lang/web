@@ -40,6 +40,8 @@ github.com/vuka-lang/ui/v2 v2.26.1-0.20261203153110-0bb3f849d232 h1:ZX/d9+C+6iUh
 github.com/vuka-lang/ui/v2 v2.26.1-0.20261203153110-0bb3f849d232/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
 github.com/vuka-lang/ui/v2 v2.26.1-0.20261203164122-7e0b83f70149 h1:GZwKUauYUrGqyR1OhlFBK0373I5eIbXT9HADV/PvqYk=
 github.com/vuka-lang/ui/v2 v2.26.1-0.20261203164122-7e0b83f70149/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
+github.com/vuka-lang/ui/v2 v2.26.1-0.20261203165446-9d4c36b9059f h1:kz6LfioaQJpzLkpS0UExGLgYhYn1VRWrnL4CRlKkwWk=
+github.com/vuka-lang/ui/v2 v2.26.1-0.20261203165446-9d4c36b9059f/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
 github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202234201-110f97dcf2d0 h1:csnWtufqjDr5yuA05o+tfhR+NYy6HQlqnfUh+4NgOvc=
 github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202234201-110f97dcf2d0/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
 github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203135649-ce16ba612a74 h1:wJOjQjJJTYt++MxdZusO66eiFwqwebJLOQ/K0fSOtB8=
