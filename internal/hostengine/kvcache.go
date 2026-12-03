@@ -13,6 +13,7 @@ import (
 
 	"github.com/vuka-lang/ui/v2/live/host"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
+	"github.com/vuka-lang/web/v2/internal/store"
 )
 
 // The shared cache (#204, vuka-lang/vuka docs/design/host-engine.md, "The
@@ -35,7 +36,9 @@ import (
 // handed a lease to compute the value and set it, and the others missing
 // the same key wait for that set — one computation while the rest wait —
 // or for the lease to end (released, or its seconds passed), when the next
-// waiter takes it over.
+// waiter takes it over. The leases are the store seam's (internal/store,
+// #226): a memory store of the cache's own, whose Watch wakes the waiters —
+// the cache's values are this engine's, so its leases are too.
 
 // The shared cache's bounds.
 const (
@@ -58,7 +61,7 @@ type kvCache struct {
 	entries map[string]*kvEntry
 	lru     *list.List // front: least recently used
 	tags    map[string]map[string]bool
-	leases  map[string]*kvLease
+	leases  *store.MemoryStore // a fill's lease: key → its token
 	bytes   int
 	swept   time.Time // the last sweep of expired entries
 }
@@ -73,22 +76,20 @@ type kvEntry struct {
 
 func (e *kvEntry) weight() int { return len(e.key) + len(e.val) + kvEntryWeight }
 
-// kvLease is a fill in progress: the token its holder sets the value
-// with, when it ends, and the channel closed when it does.
-type kvLease struct {
-	token   string
-	expires time.Time
-	done    chan struct{}
-}
-
 // kvBounds are a new cache's MaxKVEntries and MaxKVBytes: tests make
 // them smaller.
 var kvBounds = [2]int{MaxKVEntries, MaxKVBytes}
 
 func newKVCache() *kvCache {
-	return &kvCache{now: time.Now, maxEntries: kvBounds[0], maxBytes: kvBounds[1], entries: map[string]*kvEntry{}, lru: list.New(),
-		tags: map[string]map[string]bool{}, leases: map[string]*kvLease{}}
+	kv := &kvCache{now: time.Now, maxEntries: kvBounds[0], maxBytes: kvBounds[1], entries: map[string]*kvEntry{}, lru: list.New(),
+		tags: map[string]map[string]bool{}}
+	kv.leases = store.NewMemory(func() time.Time { return kv.now() })
+	return kv
 }
+
+// leaseKey is key's lease's key in the leases' store: a cache key is up to
+// MaxKVKey bytes, a store's key up to store.MaxKey.
+func leaseKey(key string) string { return store.Key("fill:", key) }
 
 // live is the entry under key when its ttl hasn't passed; kv.mu held.
 func (kv *kvCache) live(key string) *kvEntry {
@@ -114,37 +115,23 @@ func (kv *kvCache) get(ctx context.Context, key string, fill time.Duration) (val
 			kv.mu.Unlock()
 			return nil, false, "", nil
 		}
-		now := kv.now()
-		l := kv.leases[key]
-		if l == nil || !now.Before(l.expires) {
-			if l != nil {
-				kv.release(key, l)
-			}
-			l = &kvLease{token: rand.Text(), expires: now.Add(fill), done: make(chan struct{})}
-			kv.leases[key] = l
+		token := rand.Text()
+		got, _ := kv.leases.Acquire(ctx, leaseKey(key), token, fill) // the memory store fails on no key it is given
+		if got {
 			kv.mu.Unlock()
-			return nil, false, l.token, nil
+			return nil, false, token, nil
 		}
-		wait, left := l.done, l.expires.Sub(now)
+		// another caller fills it: wait for its set, its release or its
+		// lease's end (the store's Watch tells of each), then look again
+		changed, stop := kv.leases.Watch(leaseKey(key))
 		kv.mu.Unlock()
-		t := time.NewTimer(left)
 		select {
-		case <-wait:
-		case <-t.C:
+		case <-changed:
 		case <-ctx.Done():
-			t.Stop()
+			stop()
 			return nil, false, "", ctx.Err()
 		}
-		t.Stop()
 	}
-}
-
-// release ends key's lease l, waking its waiters; kv.mu held.
-func (kv *kvCache) release(key string, l *kvLease) {
-	if kv.leases[key] == l {
-		delete(kv.leases, key)
-	}
-	close(l.done)
 }
 
 // set keeps val under key for ttl (0: no ttl) with tags; a fill's lease on
@@ -173,20 +160,15 @@ func (kv *kvCache) set(key string, val json.RawMessage, ttl time.Duration, tags 
 		}
 		kv.tags[t][key] = true
 	}
-	if l := kv.leases[key]; l != nil {
-		kv.release(key, l)
-	}
+	kv.leases.Delete(context.Background(), leaseKey(key)) // a fill's lease ends with its value set
 }
 
 // unlease ends key's lease when token is its: the holder gave up filling.
 func (kv *kvCache) unlease(key, token string) bool {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
-	if l := kv.leases[key]; l != nil && l.token == token {
-		kv.release(key, l)
-		return true
-	}
-	return false
+	ok, _ := kv.leases.Release(context.Background(), leaseKey(key), token)
+	return ok
 }
 
 // delete drops key's entry, reporting whether there was a live one.

@@ -18,6 +18,7 @@ import (
 	"github.com/vuka-lang/web/v2"
 	"github.com/vuka-lang/web/v2/config"
 	"github.com/vuka-lang/web/v2/internal/redis"
+	"github.com/vuka-lang/web/v2/internal/store"
 )
 
 // Replicas (vuka-lang/web#186): several engines serving one host app
@@ -47,8 +48,9 @@ import (
 // What stays an engine's own: its live pages and their sockets (a
 // connection is served where it was opened — the load balancer keeps a
 // socket on its engine), parked pages awaiting their rejoin, the visitors'
-// sessions and sign-ins, the login throttle, uploads, both caches'
-// values, and its host's workers and processes.
+// sessions and sign-ins and the login throttle — unless the app's
+// [server] store is shared (storeconfig.go, #226) —, uploads, both
+// caches' values, and its host's workers and processes.
 
 // replicaSettings are the app's: [server] relay, live_key and replicas.
 type replicaSettings struct {
@@ -170,8 +172,10 @@ func (b *redisBackend) subscribe(ctx context.Context, subscribed func(), deliver
 	return redis.Subscribe(ctx, b.o, b.channel, subscribed, deliver)
 }
 
+// claim takes key as a lease of the store seam's on the relay's
+// connection (#226): SET NX PX, a holder of its own.
 func (b *redisBackend) claim(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	return b.cl.SetNX(ctx, key, "1", ttl)
+	return store.NewRedis("", b.cl).Acquire(ctx, key, randomID(), ttl)
 }
 
 func (b *redisBackend) close() { b.cl.Close() }

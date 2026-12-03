@@ -71,3 +71,9 @@ jobs:
       - name: The release build compiles
         run: go build -tags vuka_release ./...
       - run: go test -race -timeout 30m ./...
+      # the engine's suites with its store on Redis (the fake) and SQLite
+      # where they use memory (#226)
+      - name: The engine on shared stores
+        run: |
+          VUKA_TEST_STORE=redis go test -timeout 10m ./internal/hostengine/
+          VUKA_TEST_STORE=sqlite go test -timeout 10m ./internal/hostengine/

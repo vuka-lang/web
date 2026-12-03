@@ -331,3 +331,41 @@ func (cl *Client) Publish(ctx context.Context, channel string, payload []byte) e
 	_, err := cl.Do(ctx, "PUBLISH", channel, string(payload))
 	return err
 }
+
+// Tx runs fn with the client's connection held: the commands do issues go
+// out in order on one connection with no other caller's between them, as
+// WATCH … MULTI … EXEC needs. A command whose connection fails returns
+// its error and drops the connection (its WATCH with it); nothing in fn is
+// retried. A server error reply is do's error, the connection kept.
+func (cl *Client) Tx(ctx context.Context, fn func(do func(args ...string) (any, error)) error) error {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	broken := false
+	do := func(args ...string) (any, error) {
+		if broken {
+			return nil, errBroken
+		}
+		if cl.c == nil {
+			c, err := dial(ctx, cl.o)
+			if err != nil {
+				broken = true
+				return nil, err
+			}
+			cl.c = c
+		}
+		r, err := cl.c.do(ctx, args)
+		if err != nil {
+			broken = true
+			cl.c.nc.Close()
+			cl.c = nil
+			return nil, err
+		}
+		if e, ok := r.(Error); ok {
+			return nil, e
+		}
+		return r, nil
+	}
+	return fn(do)
+}
+
+var errBroken = errors.New("redis: the connection failed earlier in the transaction")
