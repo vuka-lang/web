@@ -39,7 +39,7 @@ func hosted(m *host.Manifest, caps hostproto.Caps) bool {
 // the file and line (or the variable) and the nearest key.
 func resolveConfig(m *host.Manifest) (map[string]any, error) {
 	config.Project(m.ConfigFile)
-	if err := goOnlyTables(); err != nil {
+	if err := goOnlyTables(m); err != nil {
 		return nil, err
 	}
 	tables := make([]*config.Table, len(m.Config))
@@ -84,8 +84,14 @@ func resolveConfig(m *host.Manifest) (map[string]any, error) {
 // goOnlyTables refuses [db] in a host app's files: the Go build links the
 // orm's dialects and migrations from it, which a host app has no use for —
 // it opens its database itself. Silently ignored, the table would read as
-// if it did something.
-func goOnlyTables() error {
+// if it did something. A host whose manifest declares a db section reads
+// the table itself: it is that section's.
+func goOnlyTables(m *host.Manifest) error {
+	for _, s := range m.Config {
+		if s.Section == "db" {
+			return nil
+		}
+	}
 	for _, v := range config.FileKeys() {
 		if v.Key == "db" || strings.HasPrefix(v.Key, "db.") {
 			return fmt.Errorf("%s: [db] is the Go build's (the orm's dialects and migrations it links): a host app opens its database itself; remove the table", v.Source)

@@ -345,7 +345,8 @@ file, the project file, then the default. A key of a declared table no
 field takes, a value that doesn't convert, and a default that doesn't,
 fail `ready` (`ready_failed`) with web/config's messages, each with its
 file and line or variable, never the value. `[db]` in a host app's files
-fails `ready` too: it is the Go build's. `server.addr`, when set, is where
+fails `ready` too: it is the Go build's, unless the manifest declares a
+`db` section, which then owns it. `server.addr`, when set, is where
 the engine listens without `--addr`; `$PORT` wins over a file's value, not
 over `SERVER_ADDR`.
 

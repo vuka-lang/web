@@ -210,10 +210,30 @@ func TestConfigEnvError(t *testing.T) {
 
 // [db] is the Go build's: a host app's file setting it fails ready.
 func TestConfigRefusesDB(t *testing.T) {
-	e := startConfigEngine(t, "[db]\ndialects = [\"sqlite\"]\n", nil, nil)
+	e := startConfigEngine(t, "[db]\ndialects = [\"sqlite\"]\n", []any{paySection}, nil)
 	var he *host.Error
 	if !errors.As(e.readyErr, &he) || !strings.Contains(he.Message, "vuka.toml:2: [db] is the Go build's") {
 		t.Fatalf("ready: %v", e.readyErr)
+	}
+}
+
+// A host whose manifest declares a db section owns [db]: the file's
+// values resolve like any app section's.
+func TestConfigDeclaredDB(t *testing.T) {
+	db := map[string]any{
+		"section":  "db",
+		"fields":   map[string]any{"url": "string", "pool": "int"},
+		"defaults": map[string]any{"pool": 5},
+		"from":     "app.py:2",
+	}
+	e := startConfigEngine(t, "[db]\nurl = \"sqlite:///app.db\"\n", []any{db}, nil, "PORT=")
+	if e.readyErr != nil {
+		t.Fatal(e.readyErr)
+	}
+	defer e.stop(t)
+	want := map[string]any{"db": map[string]any{"url": "sqlite:///app.db", "pool": 5.0}}
+	if !reflect.DeepEqual(e.ready.Config, want) {
+		t.Fatalf("config %v\nwant %v", e.ready.Config, want)
 	}
 }
 
