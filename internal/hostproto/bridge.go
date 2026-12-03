@@ -99,6 +99,13 @@ type Caps struct {
 	Cache bool
 	// Forms: the host answers the choices call (forms.go).
 	Forms bool
+	// Stream ("stream"): the engine's request calls carry "req", and their
+	// results may begin a stream whose chunks the host sends with
+	// body_chunk (stream.go).
+	Stream bool
+	// Raw ("raw"): the host answers request_raw, the manifest's raw
+	// prefixes, and reads their bodies with read_body (stream.go).
+	Raw bool
 }
 
 // The caps' names in ready's "caps".
@@ -174,6 +181,10 @@ func ParseCaps(names []string) Caps {
 			c.Cache = true
 		case CapForms:
 			c.Forms = true
+		case CapStream:
+			c.Stream = true
+		case CapRaw:
+			c.Raw = true
 		}
 	}
 	return c
@@ -247,6 +258,12 @@ func (c Caps) List() []string {
 	}
 	if c.Forms {
 		out = append(out, CapForms)
+	}
+	if c.Stream {
+		out = append(out, CapStream)
+	}
+	if c.Raw {
+		out = append(out, CapRaw)
 	}
 	return out
 }
@@ -415,6 +432,10 @@ func Serve(b host.HostBridge) Handler {
 			}
 		case "choices":
 			if r, ok, err := serveChoices(ctx, b, params); ok { // forms.go
+				return r, err
+			}
+		case "request_raw":
+			if r, ok, err := serveRaw(ctx, b, params); ok { // stream.go
 				return r, err
 			}
 		case "unmount":

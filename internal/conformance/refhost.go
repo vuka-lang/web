@@ -130,7 +130,7 @@ func (r RefHost) Start(ctx context.Context, dir, addr string, dev bool) (Running
 var refCaps = []string{
 	"update", "resubscribe", "endpoints", "guards", "layouts", "streams", "presence",
 	"uploads", "errors", "flash", "session", "config", "context", "bind", "kit", "push",
-	"form_errors", "deferred", "crons", "identity", "cache",
+	"form_errors", "deferred", "crons", "identity", "cache", "stream", "raw",
 }
 
 type refRunning struct {
@@ -223,6 +223,8 @@ func (h *refHost) answer(ctx context.Context, method string, p params) (any, err
 		return h.cron(ctx, p)
 	case "load_user":
 		return h.loadUser(p)
+	case "request_raw", "stream_cancel": // refstream.go
+		return h.rawCall(ctx, method, p)
 	}
 	return nil, &host.Error{Code: "unknown_method", Message: "no method " + method}
 }
@@ -380,7 +382,7 @@ func (h *refHost) request(ctx context.Context, p params) (any, error) {
 		if len(e.out.flash) > 0 {
 			res["flash"] = e.out.flash
 		}
-		return res, nil
+		return h.streamOut(e, res), nil // refstream.go
 	}
 	return nil, &host.Error{Code: "not_found", Message: "no endpoint " + method + " " + path}
 }

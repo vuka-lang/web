@@ -206,6 +206,9 @@ func checkHTTP(e conformance.Expect, res *http.Response, body string) error {
 		}
 	}
 	errs = append(errs, checkText("body", body, e.Contains, e.Absent)...)
+	if e.Length != nil && len(body) != *e.Length {
+		errs = append(errs, fmt.Sprintf("body: want %d bytes, got %d", *e.Length, len(body)))
+	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "\n"))
 	}

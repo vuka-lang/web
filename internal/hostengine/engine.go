@@ -134,6 +134,8 @@ type engine struct {
 	manifest atomic.Pointer[host.Manifest]
 
 	procs processes // the host's connections beyond the first (processes.go)
+
+	streams atomic.Pointer[streams] // the requests a host streams to or reads (streams.go), once ready
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -226,6 +228,9 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	defer cancel()
 	e.procs.stopping() // no more host connections dialed (processes.go)
 	srv.RegisterOnShutdown(func() { stophook.Close(app) })
+	if sts := e.streams.Load(); sts != nil {
+		srv.RegisterOnShutdown(sts.shutdown) // the event streams end (streams.go)
+	}
 	// A connection that hasn't sent a request yet (a browser's preconnect)
 	// carries no work, yet Shutdown counts it as busy for its first 5s.
 	srv.RegisterOnShutdown(e.conns.closeUnused)
@@ -594,6 +599,8 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		return runCron(ctx, app, m, p)
 	case "processes": // processes.go
 		return e.processesCall(params)
+	case "body_chunk", "read_body": // streams.go
+		return e.streams.Load().call(ctx, method, params)
 	case "refresh_user", "login_wait":
 		return e.identityCall(method, params) // identity.go
 	case "issue_token", "revoke_token", "revoke_user":
@@ -660,6 +667,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		if err := declaresContext(m); err != nil {
 			return nil, nil, err
 		}
+	}
+	if len(m.Raw) > 0 && (!caps.Raw || !caps.Stream) { // raw.go
+		return nil, nil, fmt.Errorf("the manifest declares raw prefixes (%s…), and the host didn't declare the %q and %q caps: a host answering request_raw, reading bodies with read_body, lists both in ready's caps", m.Raw[0].Prefix, hostproto.CapRaw, hostproto.CapStream)
 	}
 	if f, ok := uploadField(m); ok && !caps.Uploads {
 		return nil, nil, fmt.Errorf("the manifest's %s is an upload field, and the host didn't declare the %q cap: a host reading its files with read_upload lists it in ready's caps", f, hostproto.CapUploads)
@@ -739,6 +749,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	}
 	e.name = m.Name
 	opts = append(opts, srvOpts...)
+	sts := newStreams(caps.Stream, rawMaxBody(e.cfg, hosted(m, caps)), e.logf) // streams.go
+	e.streams.Store(sts)
+	opts = append(opts, streamsOption(sts))
 	app, ha, err := newApp(m, bridge, opts...)
 	if err != nil {
 		e.rep.close()
@@ -851,6 +864,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	if m.Islands != nil {
 		base = append(base, islandhook.Dir(m.Islands.Dir, m.PlacedIslands()).(web.Option))
 	}
+	base = append(base, rawOptions(m, b)...) // raw.go
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m)...)
 	base = append(base, formsConfig(m)...) // forms.go
