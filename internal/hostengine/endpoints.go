@@ -149,8 +149,8 @@ func requestBody(r *http.Request) (*host.Body, error) {
 	data, err := io.ReadAll(io.LimitReader(r.Body, host.MaxEndpointBody+1))
 	if err != nil {
 		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			return nil, tooLarge()
+		if errors.As(err, &mbe) { // the app's limit (server.max_body), under the endpoint's
+			return nil, web.ErrBodyTooLarge
 		}
 		return nil, &web.Error{Status: http.StatusBadRequest, Message: "the body couldn't be read", Err: err}
 	}

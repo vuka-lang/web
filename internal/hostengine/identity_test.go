@@ -181,6 +181,12 @@ var defaultIdentity = map[string]any{
 // the host declaring caps.
 func startIdentity(t *testing.T, identity map[string]any, caps ...string) (string, *idHost, *hostproto.Conn) {
 	t.Helper()
+	return startIdentityWith(t, Config{}, identity, caps...)
+}
+
+// startIdentityWith is startIdentity with the engine's cfg.
+func startIdentityWith(t *testing.T, cfg Config, identity map[string]any, caps ...string) (string, *idHost, *hostproto.Conn) {
+	t.Helper()
 	if caps == nil {
 		caps = []string{"update", "guards", "layouts", "endpoints", "session", "identity"}
 	}
@@ -213,7 +219,7 @@ func startIdentity(t *testing.T, identity map[string]any, caps ...string) (strin
 		t.Cleanup(func() { pc.Close() })
 		h.conn <- pc
 	}()
-	base, pc, _, _ := startEngineReady(t, h, Config{}, map[string]any{"manifest": identityManifest(t, identity), "caps": caps})
+	base, pc, _, _ := startEngineReady(t, h, cfg, map[string]any{"manifest": identityManifest(t, identity), "caps": caps})
 	return base, ih, pc
 }
 
