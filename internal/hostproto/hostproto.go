@@ -300,6 +300,9 @@ func (c *Conn) serve(f Frame) {
 		out.Err = asError(err)
 	}
 	c.write(out)
+	if w, ok := res.(written); ok && out.Err == nil {
+		w.written() // AfterWrite (pool.go)
+	}
 }
 
 func marshalResult(res any) (json.RawMessage, error) {
