@@ -88,6 +88,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		}
 		components = append(components, c)
 		r := map[string]any{"path": p.Path, "component": p.Name}
+		if p.Route != "" {
+			r["name"] = p.Route
+		}
 		if len(p.Layouts) > 0 {
 			r["layouts"] = p.Layouts
 		}

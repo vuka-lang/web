@@ -9,7 +9,7 @@ require (
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/vuka-lang/ui/v2 v2.26.1-0.20261203165446-9d4c36b9059f
-	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203135649-ce16ba612a74
+	github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203165054-fd8f31d6fa82
 	golang.org/x/crypto v0.58.0
 	golang.org/x/text v0.43.0
 )
