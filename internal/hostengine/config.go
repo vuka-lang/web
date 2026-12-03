@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,7 +40,7 @@ func hosted(m *host.Manifest, caps hostproto.Caps) bool {
 // the file and line (or the variable) and the nearest key.
 func resolveConfig(m *host.Manifest) (map[string]any, error) {
 	config.Project(m.ConfigFile)
-	if err := goOnlyTables(); err != nil {
+	if err := goOnlyTables(m); err != nil {
 		return nil, err
 	}
 	tables := make([]*config.Table, len(m.Config))
@@ -82,10 +83,14 @@ func resolveConfig(m *host.Manifest) (map[string]any, error) {
 }
 
 // goOnlyTables refuses [db] in a host app's files: the Go build links the
-// orm's dialects and migrations from it, which a host app has no use for —
-// it opens its database itself. Silently ignored, the table would read as
-// if it did something.
-func goOnlyTables() error {
+// orm's dialects and migrations from it, which a host app has no use for.
+// Silently ignored, the table would read as if it did something. A host
+// declaring a db section of its own (its database's url, which it opens
+// and the engine's reads run against, reads.go) owns the table (#207).
+func goOnlyTables(m *host.Manifest) error {
+	if slices.ContainsFunc(m.Config, func(s host.ConfigSection) bool { return s.Section == host.DBSection }) {
+		return nil
+	}
 	for _, v := range config.FileKeys() {
 		if v.Key == "db" || strings.HasPrefix(v.Key, "db.") {
 			return fmt.Errorf("%s: [db] is the Go build's (the orm's dialects and migrations it links): a host app opens its database itself; remove the table", v.Source)

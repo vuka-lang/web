@@ -137,6 +137,9 @@ type visitors struct {
 	// a page's path matches.
 	ident     *identity
 	routeGate func(path string) *host.Gate
+	// asset reports a request for one of the manifest's static files
+	// (assets.go), which gets no cookie; nil without assets.
+	asset func(*http.Request) bool
 }
 
 // visitorCtx is a request's visitor: the session's key, and the response
@@ -195,7 +198,8 @@ func (v *visitors) options() []web.Option {
 // middleware reads the request's cookie into its context, setting one
 // on a response that can carry it when the browser has none, or its
 // session ended. A live page's run of a route (its join, a navigation)
-// and the socket's upgrade set none: they have no response to.
+// and the socket's upgrade set none: they have no response to. Nor does
+// a static file's: its response stays cacheable.
 func (v *visitors) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		vc := &visitorCtx{v: v, w: w, r: r, live: r.Header.Get("X-Vuka-Live") != "" || r.Header.Get("Upgrade") != ""}
@@ -205,7 +209,7 @@ func (v *visitors) middleware(next http.Handler) http.Handler {
 				vc.key = ""
 			}
 		}
-		if vc.key == "" && !vc.live {
+		if vc.key == "" && !vc.live && (v.asset == nil || !v.asset(r)) {
 			vc.key = v.mint(vc)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), visitorKey{}, vc)))

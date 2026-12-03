@@ -205,6 +205,48 @@ of the entry's tags. Nothing the manifest doesn't declare is cached.
 ← {"id": 3, "r": {"purged": 2}}
 ```
 
+### Engine-run reads
+
+A component may declare `"reads"`: queries the engine runs against the
+app's database on its own pool, filling the state before the page renders
+(#203). The manifest's `"db": {"dir": "/srv/app"}` declares the database —
+its config's `db` section, whose `url` (`sqlite:///app.db`,
+`postgres://…`, `mysql://…`; `DB_URL` and every layer as for any setting)
+the engine opens with its own drivers; `dir` is where a relative SQLite
+path is read from. Reads without `"db"` refuse the manifest.
+
+```json
+"reads": [{"name": "orders", "sql": "select id, total from orders where status = :status order by id",
+           "params": {"status": {"field": "status", "default": "open"}}, "into": "orders",
+           "where": "pages/orders.vuka.html:5"}],
+"mount": {"state": {"status": "open", "orders": []}, "subscribe": ["orders"]}
+```
+
+- `sql` is one `SELECT` (or `WITH … SELECT`), its parameters `:name`
+  placeholders the engine always binds — never splices — from a URL-bound
+  `field` (its `default` when the URL leaves it out), the `visitor`
+  (`id`, `user.id`, `values.<key>`) or a `config` key. At `ready` every
+  read is compiled by the database (prepared; SQLite's `EXPLAIN`): a wrong
+  table or column fails `ready` with the driver's message and the read's
+  `where`.
+- `into` names the field (kind `any`) the rows fill: a list of row
+  objects, or with `one` the first row's object or null. A read without
+  `into` (and with `one`) fills the fields its columns name, converted to
+  their kinds; no row is the page's 404.
+- A component's reads run in one read-only transaction (a SQLite
+  connection is also `query_only`) at mount — before the host's `mount`,
+  which gets their rows — and again when a patch moves the instance to
+  another URL of its route. A result's `"reread": ["orders"]` (an event,
+  info, update or change that wrote what they read) runs the named reads
+  over its state before the render.
+- A component declaring `"mount"` is mounted by the engine alone, from
+  its `state` (the host's defaults), the URL's fields and the reads, with
+  its `subscribe` topics: no `mount` call, no `update` call for its
+  patches, no `unmount`. Its first host call is its first event.
+- With the page cache, a cached page keeps its mount, reads included,
+  keyed as usual; reads binding the visitor make it personal. A publish
+  on its tag (or `cache_purge`) is what makes the next load read again.
+
 ### Endpoints
 
 The manifest's `"endpoints"`, `[{"method", "path", "params"}]`, are plain
@@ -268,7 +310,33 @@ app's pages link theirs:
   reload. A host rebuilding it needs no new manifest.
 
 Without the key pages link no stylesheet. Files the stylesheet references
-with `url()` aren't served by the engine yet.
+with `url()` are served from the static assets directory, below.
+
+### Static assets
+
+The manifest's `"assets"`, when present, is a directory of the host's
+static files (the Python SDK's `public/`): absolute, or relative to the
+engine's working directory; one that isn't a directory fails `ready`. Its
+files are served at the root — `public/logo.svg` at `/logo.svg` — by the
+mount a Go app's `app.Static` serves its files with, under the same rules:
+
+- A file's ETag is a hash of its content. A name carrying a content hash
+  (`logo.3f9a1c2b.png`, `index-BkL2x9aQ.js`) is cached for good
+  (`public, max-age=31536000, immutable`); any other name is revalidated
+  on each use (`public, max-age=0, must-revalidate`).
+- The `.br` or `.gz` beside a file goes to a browser taking that encoding;
+  else a compressible file is encoded once.
+- A directory is its `index.html`, never a listing; a dotfile, or anything
+  under a dot directory but `.well-known`, is a 404, as is a path no file
+  is at. No path or symlink leads out of the directory.
+- Page routes, endpoints and the engine's own paths (`/_vuka/…`) win over
+  a file at the same path. A GET to a path only another method's endpoint
+  takes (a `POST` one) is the mount's: a 404 when no file is there, not a
+  405, as in a Go app with a static mount at the root.
+- A file's response sets no session cookie (below), so it stays cacheable.
+- Each request opens the file afresh, so a file the host changes or adds
+  is served as it now is, with or without `--dev`; nothing is rebuilt and
+  no new manifest is sent.
 
 ### Sessions
 
@@ -281,7 +349,7 @@ reads it in the calls' `"visitor"` and writes it through results'
   `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` 14 days, `Secure` on
   HTTPS (`r.TLS`, or `X-Forwarded-Proto: https`) or with
   `--secure-cookie`. The engine sets it on the first HTTP response a
-  browser without one gets (a page, an endpoint), and again when the
+  browser without one gets (a page, an endpoint; not a static file), and again when the
   session it names ended; a live page's socket has no response, and
   carries the cookie its page's response set. The CSRF protection knows
   it as a session cookie (`web.SessionCookies`), as auth's.
@@ -345,7 +413,9 @@ file, the project file, then the default. A key of a declared table no
 field takes, a value that doesn't convert, and a default that doesn't,
 fail `ready` (`ready_failed`) with web/config's messages, each with its
 file and line or variable, never the value. `[db]` in a host app's files
-fails `ready` too: it is the Go build's. `server.addr`, when set, is where
+fails `ready` too — it is the Go build's — unless the manifest declares a
+`db` section of its own: then the table is the host's database, and its
+`url` is the one engine-run reads open. `server.addr`, when set, is where
 the engine listens without `--addr`; `$PORT` wins over a file's value, not
 over `SERVER_ADDR`.
 
