@@ -105,6 +105,7 @@ type engine struct {
 	config   map[string]any               // the app's configuration, resolved at ready (config.go)
 	uploads  atomic.Pointer[host.Uploads] // the app's upload fields' files, once ready
 	cache    *pageCache                   // the app's page cache (pagecache.go); nil: none
+	kv       *kvCache                     // the app's shared cache (kvcache.go)
 	caps     hostproto.Caps               // what the host declared, once ready
 	inflight inflight                     // the HTTP requests being served
 	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
@@ -123,7 +124,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if lg == nil {
 		lg = log.New(os.Stderr, "vuka-engine: ", log.LstdFlags)
 	}
-	e := &engine{cfg: cfg, logf: lg.Printf, ready: make(chan readyCall), stop: make(chan chan struct{}, 1)}
+	e := &engine{cfg: cfg, logf: lg.Printf, ready: make(chan readyCall), stop: make(chan chan struct{}, 1), kv: newKVCache()}
 	if cfg.HostSock == "" {
 		return errors.New("no host socket: --host-sock names the unix socket the host listens on")
 	}
@@ -476,7 +477,7 @@ func dial(ctx context.Context, path string, timeout time.Duration) (net.Conn, er
 	}
 }
 
-// handle answers the host's requests: ready, publish, cache_purge, stop.
+// handle answers the host's requests: ready, publish, the cache's calls, stop.
 func (e *engine) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "ready":
@@ -517,7 +518,7 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if p.Topic == nil {
 			return nil, &host.Error{Code: "bad_params", Message: "publish: no topic"}
 		}
-		e.cache.purge(*p.Topic) // a cache tagged with the topic is stale now (pagecache.go)
+		e.purgeTopic(*p.Topic) // the caches' entries tagged with the topic are stale now (kvcache.go)
 		if err := app.Broadcast(ctx, *p.Topic, p.Data); err != nil {
 			return nil, err
 		}
@@ -526,7 +527,9 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "cache_purge before ready was answered"}
 		}
-		return cachePurge(e.cache, e.caps, params)
+		return e.purgeAll(params) // kvcache.go
+	case "cache_get", "cache_set", "cache_delete", "cache_release":
+		return e.kvCall(ctx, method, params) // kvcache.go
 	case "config":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "config before ready was answered"}
