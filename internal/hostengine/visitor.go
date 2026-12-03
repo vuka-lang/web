@@ -136,12 +136,20 @@ func (v *visitors) middleware(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if vc.key == "" && !vc.live && vc.bearer == nil && !tokenOnly(r) && (v.asset == nil || !v.asset(r)) {
+		if vc.key == "" && !vc.live && vc.bearer == nil && !tokenOnly(r) && (v.asset == nil || !v.asset(r)) && crossOrigin.Check(r) == nil {
 			vc.key = v.mint(vc)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), visitorKey{}, vc)))
 	})
 }
+
+// crossOrigin is the app's cross-origin check (web.CSRF) without its
+// trusted origins: an unsafe request another site's page sent, which the
+// app refuses. Such a request mints no session: a browser leaves a Lax
+// cookie off another site's POST, and a cookie set on the refusal would
+// replace the visitor's session with an empty one, as a Go app's refusal
+// (whose session cookie is set by a sign-in only) never does.
+var crossOrigin = http.NewCrossOriginProtection()
 
 // mint sets a new session cookie on vc's response, and returns its key.
 func (v *visitors) mint(vc *visitorCtx) string {
