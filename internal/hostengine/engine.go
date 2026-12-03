@@ -114,6 +114,8 @@ type engine struct {
 
 	// the manifest, once ready: its crons, which run_cron runs (crons.go)
 	manifest atomic.Pointer[host.Manifest]
+
+	procs processes // the host's connections beyond the first (processes.go)
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -126,6 +128,7 @@ func Run(ctx context.Context, cfg Config) error {
 		lg = log.New(os.Stderr, "vuka-engine: ", log.LstdFlags)
 	}
 	e := &engine{cfg: cfg, logf: lg.Printf, ready: make(chan readyCall), stop: make(chan chan struct{}, 1), kv: newKVCache()}
+	defer e.procs.stopping()
 	if cfg.HostSock == "" {
 		return errors.New("no host socket: --host-sock names the unix socket the host listens on")
 	}
@@ -135,6 +138,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if file, err = os.ReadFile(cfg.Manifest); err != nil {
 			return fmt.Errorf("the manifest: %w", err)
 		}
+		e.procs.file = file
 	}
 	sock, err := dial(ctx, cfg.HostSock, or(cfg.DialTimeout, 10*time.Second))
 	if err != nil {
@@ -202,6 +206,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	timeout := or(e.cfg.ShutdownTimeout, 10*time.Second)
 	sctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	e.procs.stopping() // no more host connections dialed (processes.go)
 	srv.RegisterOnShutdown(func() { stophook.Close(app) })
 	// A connection that hasn't sent a request yet (a browser's preconnect)
 	// carries no work, yet Shutdown counts it as busy for its first 5s.
@@ -234,9 +239,11 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 		}
 	}
 	if stopped != nil {
-		close(stopped)   // stop's reply goes out…
-		conn.Drain(rctx) // …before the socket closes
+		e.procs.flush(rctx) // unmounts sent over the later connections
+		close(stopped)      // stop's reply goes out…
+		conn.Drain(rctx)    // …before the socket closes
 	}
+	e.procs.finish(rctx) // and the later connections' (processes.go)
 	return err
 }
 
@@ -287,7 +294,7 @@ func (e *engine) draining(timeout time.Duration, conn *hostproto.Conn, stopping 
 			fmt.Fprintf(&b, " [%s]", strings.Join(comps, ", "))
 		}
 	}
-	pending := conn.Pending()
+	pending := conn.Pending() + e.procs.pending()
 	if stopping && pending > 0 {
 		pending-- // stop's own reply, which goes out next
 	}
@@ -507,6 +514,7 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 				res.Config = map[string]any{}
 			}
 		}
+		e.procs.readied(res, p.Manifest) // processes.go
 		return res, nil
 	case "publish":
 		app := e.app.Load()
@@ -557,6 +565,8 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return runCron(ctx, app, m, p)
+	case "processes": // processes.go
+		return e.processesCall(params)
 	case "refresh_user", "login_wait":
 		return e.identityCall(method, params) // identity.go
 	case "stop":
@@ -639,9 +649,10 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if e.reads, err = openReads(ctx, m, e.config); err != nil {
 		return nil, nil, err
 	}
-	var hb host.HostBridge = hostproto.Bridge{C: conn, Caps: caps}
+	hp := hostproto.Bridge{C: e.caller(conn), Caps: caps}
+	var hb host.HostBridge = hp
 	if e.reads != nil {
-		hb = &readsBridge{Bridge: hostproto.Bridge{C: conn, Caps: caps}, rd: e.reads}
+		hb = &readsBridge{Bridge: hp, rd: e.reads}
 	}
 	e.mounted = &tracker{HostBridge: hb, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
@@ -653,9 +664,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	// the app's routes, for its events' gates (identity.go)
 	var gates *host.App
 	if caps.Session { // visitor.go
-		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie}
+		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
 		if caps.Identity { // identity.go
-			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: conn, Caps: caps}); err != nil {
+			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.caller(conn), Caps: caps}); err != nil {
 				return nil, nil, err
 			}
 			v.routeGate = func(p string) *host.Gate { return gates.RouteGate(p) }
@@ -807,6 +818,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	registerCrons(app, m, b)
 	if _, ok := uploadField(m); ok {
 		serveUploads(app, ha.Uploads())
+	}
+	if err := mountAssets(app, m.Assets); err != nil {
+		return nil, nil, err
 	}
 	if err := app.Build(); err != nil {
 		return nil, nil, err

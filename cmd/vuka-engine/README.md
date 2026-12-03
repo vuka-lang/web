@@ -310,7 +310,33 @@ app's pages link theirs:
   reload. A host rebuilding it needs no new manifest.
 
 Without the key pages link no stylesheet. Files the stylesheet references
-with `url()` aren't served by the engine yet.
+with `url()` are served from the static assets directory, below.
+
+### Static assets
+
+The manifest's `"assets"`, when present, is a directory of the host's
+static files (the Python SDK's `public/`): absolute, or relative to the
+engine's working directory; one that isn't a directory fails `ready`. Its
+files are served at the root — `public/logo.svg` at `/logo.svg` — by the
+mount a Go app's `app.Static` serves its files with, under the same rules:
+
+- A file's ETag is a hash of its content. A name carrying a content hash
+  (`logo.3f9a1c2b.png`, `index-BkL2x9aQ.js`) is cached for good
+  (`public, max-age=31536000, immutable`); any other name is revalidated
+  on each use (`public, max-age=0, must-revalidate`).
+- The `.br` or `.gz` beside a file goes to a browser taking that encoding;
+  else a compressible file is encoded once.
+- A directory is its `index.html`, never a listing; a dotfile, or anything
+  under a dot directory but `.well-known`, is a 404, as is a path no file
+  is at. No path or symlink leads out of the directory.
+- Page routes, endpoints and the engine's own paths (`/_vuka/…`) win over
+  a file at the same path. A GET to a path only another method's endpoint
+  takes (a `POST` one) is the mount's: a 404 when no file is there, not a
+  405, as in a Go app with a static mount at the root.
+- A file's response sets no session cookie (below), so it stays cacheable.
+- Each request opens the file afresh, so a file the host changes or adds
+  is served as it now is, with or without `--dev`; nothing is rebuilt and
+  no new manifest is sent.
 
 ### Sessions
 
@@ -323,7 +349,7 @@ reads it in the calls' `"visitor"` and writes it through results'
   `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` 14 days, `Secure` on
   HTTPS (`r.TLS`, or `X-Forwarded-Proto: https`) or with
   `--secure-cookie`. The engine sets it on the first HTTP response a
-  browser without one gets (a page, an endpoint), and again when the
+  browser without one gets (a page, an endpoint; not a static file), and again when the
   session it names ended; a live page's socket has no response, and
   carries the cookie its page's response set. The CSRF protection knows
   it as a session cookie (`web.SessionCookies`), as auth's.
