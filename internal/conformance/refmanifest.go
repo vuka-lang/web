@@ -211,6 +211,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 	if len(app.API) > 0 {
 		m["api"] = app.API // the manifest's api, as given
 	}
+	if len(app.Raw) > 0 {
+		m["raw"] = rawPrefixes(app.Raw) // refstream.go
+	}
 	if app.Users != nil {
 		id := map[string]any{}
 		for k, v := range app.Identity {

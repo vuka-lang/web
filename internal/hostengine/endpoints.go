@@ -101,12 +101,19 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 		}
 	}
 	forwardAuthorization(r, req.Headers) // api.go
-	res, err := rb.Request(r.Context(), req)
+
+	// the stream cap: the call's req, its connection noted (streams.go)
+	ctx, sc := startStream(r, &req.Req)
+	defer sc.done()
+	res, err := rb.Request(ctx, req)
 	if err != nil {
 		return endpointError(err)
 	}
 	if err := flashed(r, res); err != nil {
 		return err
+	}
+	if res.Stream { // never revalidated nor kept: streams.go
+		return abort(serveStreamed(w, r, res, sc))
 	}
 	if ep.Cache != nil { // pagecache.go
 		if done, err := serveRevalidated(w, r, res); done {

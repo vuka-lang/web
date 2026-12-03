@@ -50,6 +50,7 @@ type outcome struct {
 	redirect string
 	refuse   map[string]any
 	respond  map[string]any
+	stream   *refStream // a streamed response's body (refstream.go)
 }
 
 func (h *refHost) env(ctx context.Context, p params, pg *conformance.Page, st map[string]any, call string) *env {
@@ -275,6 +276,8 @@ func (e *env) op(op conformance.Op) (stop bool, err error) {
 		}
 		e.out.respond = res
 		return true, nil
+	case "stream", "echo": // refstream.go
+		return true, e.streamed(name, op)
 	case "read_uploads":
 		v, err2 := e.readUploads(str(op["read_uploads"]))
 		if err2 != nil {
@@ -393,6 +396,8 @@ func (e *env) eval(x any) (any, error) {
 	switch k {
 	case "lit":
 		return clone(a), nil
+	case "method", "header": // refstream.go
+		return e.requestPart(k, str(a)), nil
 	case "arg", "form":
 		return e.args[str(a)], nil
 	case "field":

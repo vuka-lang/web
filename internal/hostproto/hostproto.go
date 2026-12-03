@@ -352,6 +352,7 @@ func (c *Conn) write(f Frame) error {
 // result into result (nil: not decoded). An err reply is an *host.Error.
 // ctx ending gives up waiting; the reply, if it comes, is dropped.
 func (c *Conn) Call(ctx context.Context, method string, params, result any) error {
+	noteConn(ctx, c) // stream.go
 	id, ch, err := c.start()
 	if err != nil {
 		return err
