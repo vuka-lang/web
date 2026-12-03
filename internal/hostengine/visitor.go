@@ -154,6 +154,8 @@ type visitorCtx struct {
 	// identity.go: the visitors it belongs to, and who it is signed in as
 	v     *visitors
 	ident identState
+	// bearer is the request's bearer sign-in (tokens.go); nil for none
+	bearer *bearerState
 }
 
 type visitorKey struct{}
@@ -209,7 +211,13 @@ func (v *visitors) middleware(next http.Handler) http.Handler {
 				vc.key = ""
 			}
 		}
-		if vc.key == "" && !vc.live && (v.asset == nil || !v.asset(r)) {
+		if v.ident != nil {
+			if err := v.ident.authenticate(r.Context(), vc, r); err != nil { // tokens.go
+				v.refuseBearer(w, r, err)
+				return
+			}
+		}
+		if vc.key == "" && !vc.live && vc.bearer == nil && !tokenOnly(r) && (v.asset == nil || !v.asset(r)) {
 			vc.key = v.mint(vc)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), visitorKey{}, vc)))
