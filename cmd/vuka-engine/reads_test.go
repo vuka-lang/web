@@ -367,7 +367,7 @@ func TestReads(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, again := b.get("/cached")
-		if grabRe(t, ordersRe, first) != grabRe(t, ordersRe, again) || strings.Contains(again, "99") {
+		if grabRe(t, ordersRe, first) != grabRe(t, ordersRe, again) || strings.Contains(grabRe(t, ordersRe, again), "99") {
 			t.Fatalf("a cached load read again:\n%s\n%s", first, again)
 		}
 		// a publish on the tag drops the entry; the next load reads
