@@ -62,6 +62,7 @@ type pageCache struct {
 	eps    map[string]*host.Cache  // by "GET /path"
 	match  atomic.Pointer[func(path string) (host.Route, map[string]string, bool)]
 	now    func() time.Time
+	obs    *observer // its hits and misses counted (observe.go); nil: not
 
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
@@ -179,6 +180,7 @@ func (pc *pageCache) live(key string) *cacheEntry {
 // nothing, each calls the host itself. A hit's value is the entry's own,
 // which the caller copies before handing it on.
 func (pc *pageCache) fill(key string, ttl time.Duration, tags []string, vr string, call func() (any, error), keep func(any) (any, bool)) (val any, hit bool, err error) {
+	defer func() { pc.obs.cacheResult(pageCacheKind, hit) }() // observe.go
 	pc.mu.Lock()
 	if e := pc.live(key); e != nil {
 		pc.mu.Unlock()
