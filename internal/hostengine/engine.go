@@ -596,6 +596,8 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		return e.processesCall(params)
 	case "refresh_user", "login_wait":
 		return e.identityCall(method, params) // identity.go
+	case "issue_token", "revoke_token", "revoke_user":
+		return e.tokenCall(method, params) // tokens.go
 	case "stop":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "stop before ready was answered"}
@@ -710,6 +712,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 				return nil, nil, err
 			}
 			v.routeGate = func(p string) *host.Gate { return gates.RouteGate(p) }
+			if err = v.withTokens(m, e.config); err != nil { // tokens.go
+				return nil, nil, err
+			}
 			e.ident.Store(v.ident)
 		}
 		bridge, opts = visitorBridge{bridge, v}, v.options()
@@ -849,6 +854,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m)...)
 	base = append(base, formsConfig(m)...) // forms.go
+	base = append(base, apiOptions(m)...)  // api.go
 	app := web.New(append(base, opts...)...)
 	var head []ui.Node
 	if m.UsesKit() {
