@@ -433,6 +433,46 @@ host may call `config` for any key:
 An unset key's result is `{}`; a value that doesn't convert is an `err`
 reply, `bad_value`, naming where it was set.
 
+### Several replicas
+
+Several engines, each with its host, may serve one app behind a load
+balancer (#186). They share what a Go app's replicas share, through the
+same seams (`web.WithRelay`, `web.LiveKey`, `web.CronLock`), on one Redis
+the app's `[server]` names (the host declares the three keys beside `addr`):
+
+| key | environment | what |
+|---|---|---|
+| `relay` | `SERVER_RELAY` | `redis://[user:password@]host[:port][/db]` (`rediss://` over TLS); every replica the same |
+| `live_key` | `SERVER_LIVE_KEY` | the join tokens' key, at least 32 bytes, every replica the same: a page one engine rendered joins another (its route mounts afresh there) |
+| `replicas` | `SERVER_REPLICAS` | how many engines serve the app; above 1 a relay is required |
+
+Through the relay (the channel `vuka:<app>`):
+
+- **publish**: each engine delivers to its own pages at once; the others
+  get the message as JSON, drop their caches' entries tagged with the
+  topic as the publishing engine did, then deliver it.
+- **cache_purge** and the shared cache's **cache_delete** reach every
+  engine's caches. Values are never copied: each engine keeps its own
+  entries, and only invalidations travel (a `cache_set` stays on its
+  engine).
+- **presence**: an engine sends its members of a topic when they change
+  (a burst in one message) and all of them every 10s; its lists hold
+  every engine's members. An engine that stops says so, and one not heard
+  from for 30s leaves with its members.
+- **crons**: each tick is claimed with `SET vuka:<app>:cron:<name>:<tick>
+  NX PX 3600000`, so one engine runs it.
+
+What stays an engine's own: its live pages and their sockets (the load
+balancer must keep a socket on the engine that accepted it — any balancer
+does for a WebSocket; the event-stream fallback needs affinity), parked
+pages awaiting their rejoin, the visitors' sessions and sign-ins and the
+login throttle (route a visitor to one engine — cookie or address
+affinity — or they sign in again on another), uploads, both caches'
+values, and its host's workers and processes. `ready` fails on
+`replicas` above 1 without a relay, a relay without a `live_key`, a
+`live_key` under 32 bytes, a URL that isn't `redis://` or `rediss://`,
+and a relay that doesn't answer.
+
 ### Islands
 
 The manifest's `"islands": {"dir": …}` names the directory the host keeps

@@ -97,6 +97,8 @@ type Caps struct {
 	// and cache_release (vuka-lang/web#204). The engine keeps the caches a
 	// manifest declares whatever the caps.
 	Cache bool
+	// Forms: the host answers the choices call (forms.go).
+	Forms bool
 }
 
 // The caps' names in ready's "caps".
@@ -170,6 +172,8 @@ func ParseCaps(names []string) Caps {
 			c.Identity = true
 		case CapCache:
 			c.Cache = true
+		case CapForms:
+			c.Forms = true
 		}
 	}
 	return c
@@ -240,6 +244,9 @@ func (c Caps) List() []string {
 	}
 	if c.Cache {
 		out = append(out, CapCache)
+	}
+	if c.Forms {
+		out = append(out, CapForms)
 	}
 	return out
 }
@@ -404,6 +411,10 @@ func Serve(b host.HostBridge) Handler {
 			return lb.Load(ctx, req)
 		case "cron":
 			if r, ok, err := serveCron(ctx, b, params); ok { // cron.go
+				return r, err
+			}
+		case "choices":
+			if r, ok, err := serveChoices(ctx, b, params); ok { // forms.go
 				return r, err
 			}
 		case "unmount":
