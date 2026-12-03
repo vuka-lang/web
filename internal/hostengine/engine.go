@@ -854,7 +854,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m)...)
 	base = append(base, formsConfig(m)...) // forms.go
-	base = append(base, apiOptions(m)...) // api.go
+	base = append(base, apiOptions(m)...)  // api.go
 	app := web.New(append(base, opts...)...)
 	var head []ui.Node
 	if m.UsesKit() {
