@@ -648,7 +648,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	// the app's routes, for its events' gates (identity.go)
 	var gates *host.App
 	if caps.Session { // visitor.go
-		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie}
+		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
 		if caps.Identity { // identity.go
 			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.caller(conn), Caps: caps}); err != nil {
 				return nil, nil, err
@@ -802,6 +802,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	registerCrons(app, m, b)
 	if _, ok := uploadField(m); ok {
 		serveUploads(app, ha.Uploads())
+	}
+	if err := mountAssets(app, m.Assets); err != nil {
+		return nil, nil, err
 	}
 	if err := app.Build(); err != nil {
 		return nil, nil, err
