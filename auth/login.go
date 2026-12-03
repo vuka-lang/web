@@ -74,7 +74,7 @@ func (a *Auth) Verify(ctx context.Context, r *http.Request, login, password stri
 	if r != nil {
 		ip = a.cfg.ClientIP(r)
 	}
-	if d := a.throttle.wait(login, ip, now); d > 0 {
+	if d := a.throttle.Wait(login, ip, now); d > 0 {
 		return nil, &ThrottledError{RetryAfter: d}
 	}
 	encoded := ""
@@ -91,10 +91,10 @@ func (a *Auth) Verify(ctx context.Context, r *http.Request, login, password stri
 		if dummy := a.dummyFor(kind); dummy != "" {
 			a.checkPassword(dummy, password) // the same work as a real check
 		}
-		a.throttle.fail(login, ip, "", now)
+		a.throttle.Fail(login, ip, "", now)
 		return nil, ErrInvalidLogin
 	}
-	if d := a.throttle.waitUser(id.ID, now); d > 0 {
+	if d := a.throttle.WaitUser(id.ID, now); d > 0 {
 		return nil, &ThrottledError{RetryAfter: d} // the account's own count: another spelling of its login is no way round
 	}
 	ok, stale, kind, err := a.checkPassword(encoded, password)
@@ -105,7 +105,7 @@ func (a *Auth) Verify(ctx context.Context, r *http.Request, login, password stri
 		a.lastKind.Store(kind)
 	}
 	if !ok {
-		a.throttle.fail(login, ip, id.ID, now)
+		a.throttle.Fail(login, ip, id.ID, now)
 		return nil, ErrInvalidLogin
 	}
 	if c, ok := users.(loginChecker); ok {
@@ -117,7 +117,7 @@ func (a *Auth) Verify(ctx context.Context, r *http.Request, login, password stri
 			return nil, ErrInvalidLogin
 		}
 	}
-	a.throttle.succeed(login, id.ID)
+	a.throttle.Succeed(login, id.ID)
 	if s, ok := users.(passwordSetter); ok && stale {
 		if fresh, err := a.cfg.Passwords.Hash(password); err == nil {
 			if err := s.SetPassword(ctx, id.ID, fresh); err != nil {

@@ -105,6 +105,7 @@ type engine struct {
 	config   map[string]any               // the app's configuration, resolved at ready (config.go)
 	uploads  atomic.Pointer[host.Uploads] // the app's upload fields' files, once ready
 	inflight inflight                     // the HTTP requests being served
+	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
 }
 
@@ -530,6 +531,8 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return ups.Read(p)
+	case "refresh_user", "login_wait":
+		return e.identityCall(method, params) // identity.go
 	case "stop":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "stop before ready was answered"}
@@ -601,9 +604,21 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	e.mounted = &tracker{HostBridge: hostproto.Bridge{C: conn, Caps: caps}, live: map[string]string{}}
 	var bridge host.HostBridge = e.mounted
 	var opts []web.Option
+	// the app's routes, for its events' gates (identity.go)
+	var gates *host.App
 	if caps.Session { // visitor.go
 		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie}
+		if caps.Identity { // identity.go
+			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: conn, Caps: caps}); err != nil {
+				return nil, nil, err
+			}
+			v.routeGate = func(p string) *host.Gate { return gates.RouteGate(p) }
+			e.ident.Store(v.ident)
+		}
 		bridge, opts = visitorBridge{bridge, v}, v.options()
+	}
+	if err := checkIdentityCap(m, caps); err != nil {
+		return nil, nil, err
 	}
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
@@ -616,6 +631,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err != nil {
 		return nil, nil, err
 	}
+	gates = ha
 	e.uploads.Store(ha.Uploads())
 	if err := app.Start(ctx); err != nil {
 		return nil, nil, err
@@ -723,6 +739,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
+			if err := gatePage(ctx, r.Auth); err != nil { // identity.go
+				return nil, err
+			}
 			if err := guardPage(ctx, ha, r.Path); err != nil {
 				return nil, err
 			}

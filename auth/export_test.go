@@ -18,9 +18,9 @@ func ThrottleKey(login string) string { return loginKey(login) }
 
 // ThrottleKeys is how many keys a's throttle counts; SetThrottleMax bounds them.
 func ThrottleKeys(a *Auth) int {
-	a.throttle.mu.Lock()
-	defer a.throttle.mu.Unlock()
-	return len(a.throttle.fails)
+	a.throttle.Mu.Lock()
+	defer a.throttle.Mu.Unlock()
+	return len(a.throttle.Fails)
 }
 
-func SetThrottleMax(a *Auth, n int) { a.throttle.mu.Lock(); a.throttle.max = n; a.throttle.mu.Unlock() }
+func SetThrottleMax(a *Auth, n int) { a.throttle.Mu.Lock(); a.throttle.Max = n; a.throttle.Mu.Unlock() }

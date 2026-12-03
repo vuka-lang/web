@@ -51,6 +51,7 @@ type visits struct {
 type visit struct {
 	values  map[string]any
 	expires time.Time
+	user    string // who the session is signed in as (identity.go); "" for no one
 }
 
 func newVisits() *visits { return &visits{m: map[string]*visit{}} }
@@ -131,6 +132,11 @@ type visitors struct {
 	store  *visits
 	secure bool // the cookie's Secure flag on every response (Config.SecureCookie)
 	app    *web.App
+	// ident signs visitors in (identity.go), for a host declaring the
+	// "identity" cap; nil otherwise. routeGate is the gate of the route
+	// a page's path matches.
+	ident     *identity
+	routeGate func(path string) *host.Gate
 }
 
 // visitorCtx is a request's visitor: the session's key, and the response
@@ -141,6 +147,10 @@ type visitorCtx struct {
 	w    http.ResponseWriter
 	r    *http.Request
 	live bool
+
+	// identity.go: the visitors it belongs to, and who it is signed in as
+	v     *visitors
+	ident identState
 }
 
 type visitorKey struct{}
@@ -160,7 +170,11 @@ func (vc *visitorCtx) current() string {
 // adopted only by its own visitor's join (LiveIdentity), and the CSRF
 // protection knows the cookie, as auth's.
 func (v *visitors) options() []web.Option {
-	return []web.Option{
+	var check []web.Option
+	if v.ident != nil {
+		check = append(check, web.LiveCheck(v.ident.liveCheck))
+	}
+	return append(check,
 		web.LiveIdentity(func(ctx context.Context) string {
 			if vc := visitorOf(ctx); vc != nil {
 				return vc.current()
@@ -170,9 +184,12 @@ func (v *visitors) options() []web.Option {
 		web.SessionCookies(VisitorCookie),
 		web.OptionFunc(func(app *web.App) {
 			v.app = app
+			if v.ident != nil {
+				v.ident.app = app
+			}
 			app.Use(v.middleware)
 		}),
-	}
+	)
 }
 
 // middleware reads the request's cookie into its context, setting one
@@ -181,7 +198,7 @@ func (v *visitors) options() []web.Option {
 // and the socket's upgrade set none: they have no response to.
 func (v *visitors) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		vc := &visitorCtx{w: w, r: r, live: r.Header.Get("X-Vuka-Live") != "" || r.Header.Get("Upgrade") != ""}
+		vc := &visitorCtx{v: v, w: w, r: r, live: r.Header.Get("X-Vuka-Live") != "" || r.Header.Get("Upgrade") != ""}
 		if c, err := r.Cookie(VisitorCookie); err == nil && wellFormed(c.Value) {
 			vc.key = storeKey(c.Value)
 			if v.store.ended(vc.key) && !vc.live {
@@ -224,17 +241,29 @@ func (v *visitors) mint(vc *visitorCtx) string {
 }
 
 // visitor is the call's visitor, as ctx's request has it; nil outside one.
-func (v *visitors) visitor(ctx context.Context) *host.Visitor {
+// With identity its user is who the session is signed in as, loaded
+// (identity.go) — an error when the host failed to load it.
+func (v *visitors) visitor(ctx context.Context) (*host.Visitor, error) {
 	vc := visitorOf(ctx)
 	if vc == nil {
-		return nil
+		return nil, nil
 	}
 	key := vc.current()
 	out := &host.Visitor{ID: key, Values: map[string]any{}}
 	if key != "" {
 		out.Values = v.store.values(key)
 	}
-	return out
+	if v.ident != nil {
+		u, err := v.ident.current(ctx, vc)
+		if err != nil {
+			return nil, err
+		}
+		out.User = u
+		if ci := callOf(ctx); ci != nil {
+			out.Call = ci.ref
+		}
+	}
+	return out, nil
 }
 
 var (
@@ -251,6 +280,9 @@ func (v *visitors) write(ctx context.Context, w *host.SessionWrite) error {
 	}
 	if err := checkValues(w.Set); err != nil {
 		return err
+	}
+	if w.SignIn != nil || w.SignOut || w.Login != nil {
+		return v.writeIdentity(ctx, w) // identity.go
 	}
 	vc := visitorOf(ctx)
 	if vc == nil {
@@ -303,7 +335,12 @@ type visitorBridge struct {
 }
 
 func (b visitorBridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
-	req.Visitor = b.v.visitor(ctx)
+	ctx, done := b.v.begin(ctx)
+	defer done()
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.MountResult{}, err
+	}
 	res, err := b.HostBridge.Mount(ctx, req)
 	if err == nil {
 		if err = b.v.write(ctx, res.Session); err != nil {
@@ -315,13 +352,24 @@ func (b visitorBridge) Mount(ctx context.Context, req host.MountRequest) (host.M
 }
 
 func (b visitorBridge) Event(ctx context.Context, req host.EventRequest) (host.StateResult, error) {
-	req.Visitor = b.v.visitor(ctx)
+	ctx, done := b.v.begin(ctx)
+	defer done()
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.StateResult{}, err
+	}
+	if err := b.gateEvent(ctx); err != nil { // identity.go
+		return host.StateResult{}, err
+	}
 	res, err := b.HostBridge.Event(ctx, req)
 	return b.wrote(ctx, res, err)
 }
 
 func (b visitorBridge) Info(ctx context.Context, req host.InfoRequest) (host.StateResult, error) {
-	req.Visitor = b.v.visitor(ctx)
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.StateResult{}, err
+	}
 	res, err := b.HostBridge.Info(ctx, req)
 	if err == nil && !res.Session.Empty() {
 		return host.StateResult{}, errInfoWrites
@@ -331,7 +379,10 @@ func (b visitorBridge) Info(ctx context.Context, req host.InfoRequest) (host.Sta
 }
 
 func (b visitorBridge) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
-	req.Visitor = b.v.visitor(ctx)
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.StateResult{}, err
+	}
 	res, err := update(ctx, b.HostBridge, req)
 	return b.wrote(ctx, res, err)
 }
@@ -349,17 +400,28 @@ func (b visitorBridge) wrote(ctx context.Context, res host.StateResult, err erro
 // Context gives a context call the visitor, whose personal values the
 // host computes from it (context.go records it as their input).
 func (b visitorBridge) Context(ctx context.Context, req host.ContextRequest) (host.ContextResult, error) {
-	req.Visitor = b.v.visitor(ctx)
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.ContextResult{}, err
+	}
 	return contextCall(ctx, b.HostBridge, req)
 }
 
 func (b visitorBridge) Guard(ctx context.Context, req host.GuardRequest) (host.GuardResult, error) {
-	req.Visitor = b.v.visitor(ctx)
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.GuardResult{}, err
+	}
 	return guard(ctx, b.HostBridge, req)
 }
 
 func (b visitorBridge) Request(ctx context.Context, req host.Request) (host.Response, error) {
-	req.Visitor = b.v.visitor(ctx)
+	ctx, done := b.v.begin(ctx)
+	defer done()
+	var err error
+	if req.Visitor, err = b.v.visitor(ctx); err != nil {
+		return host.Response{}, err
+	}
 	res, err := request(ctx, b.HostBridge, req)
 	if err == nil {
 		if err = b.v.write(ctx, res.Session); err != nil {
