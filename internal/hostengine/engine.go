@@ -45,6 +45,17 @@ type Config struct {
 	// TLS ending at a proxy that doesn't say so, as auth.Config has it.
 	SecureCookie bool
 
+	// TrustedProxies, Compression ("1"–"11" or "off"), MaxBody (bytes;
+	// negative: none), NoSecurityHeaders and Headers are the app's [server]
+	// trusted_proxies, compression, max_body and headers
+	// (serversettings.go) when set here — the flags — else its
+	// configuration's.
+	TrustedProxies    []string
+	Compression       string
+	MaxBody           int64
+	NoSecurityHeaders bool
+	Headers           *web.SecurityHeaders
+
 	// Relay, LiveKey and Replicas are the app's [server] relay, live_key
 	// and replicas (replicas.go) when set here; else its configuration's.
 	Relay    string
@@ -664,6 +675,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 			}
 		}
 	}
+	// the production settings, a Go app's options (serversettings.go)
+	srvOpts, err := serverOptions(e.cfg, hosted(m, caps))
+	if err != nil {
+		return nil, nil, err
+	}
 	// several engines serving the app (replicas.go)
 	rs, err := replicaConfig(e.cfg, hosted(m, caps))
 	if err != nil {
@@ -717,6 +733,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		bridge = v0{bridge}
 	}
 	e.name = m.Name
+	opts = append(opts, srvOpts...)
 	app, ha, err := newApp(m, bridge, opts...)
 	if err != nil {
 		e.rep.close()

@@ -26,6 +26,10 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 | `--config <file>` | an override file of the app's configuration, as a Go app's `--config` (`VUKA_CONFIG` too); one dash or two, `--config=file` too |
 | `--config-dump` | at `ready`, print the app's effective configuration (every key, its value, layer and source) on stdout and exit: status 0, or 1 with the errors on stderr |
 | `--secure-cookie` | the visitor's session cookie (the `"session"` cap) is `Secure` on every response, not only HTTPS ones: for TLS ending at a proxy that doesn't send `X-Forwarded-Proto: https` |
+| `--trusted-proxies <cidrs>` | the proxies in front of the engine, comma-separated CIDRs or addresses; default the app's `[server] trusted_proxies` (see [Production settings](#production-settings)) |
+| `--compression <level>` | how hard responses are compressed, 1 (fastest) to 11 (smallest), or `off`; default the app's `[server] compression`, else 5 |
+| `--max-body <bytes>` | the largest request body, negative for no limit; default the app's `[server] max_body`, else 32 MiB |
+| `--no-security-headers` | send none of the security headers (a proxy in front sets them); default the app's `[server.headers]` |
 | `--dev` | development (`VUKA_DEV=1` for the web app): internal errors in responses, the readable runtime, the toolbar, and each `err` frame the host answers with logged with its code and message |
 | `--version` | print `vuka-engine <version>` — the version of the web module it was built from (a pseudo-version for a commit, `(devel)` when unknown) — and exit; `vuka version` reads it to warn when the engine and `vuka` drift apart |
 
@@ -432,6 +436,58 @@ host may call `config` for any key:
 
 An unset key's result is `{}`; a value that doesn't convert is an `err`
 reply, `bad_value`, naming where it was set.
+
+### Production settings
+
+What a Go app sets with `web.TrustedProxies`, `web.Headers` /
+`web.NoSecurityHeaders`, `web.Compression` and `web.MaxRequestBody`, a host
+app sets in `[server]` — its SDK declares the keys beside `addr` and the
+engine reads them — or with the flags above, a flag over the table. Each is
+that option of the app, so it behaves as a Go app's; unset, a Go app's
+defaults apply.
+
+```toml
+[server]
+trusted_proxies = ["10.0.0.0/8"]  # SERVER_TRUSTED_PROXIES="10.0.0.0/8,10.1.2.3"
+compression     = 5               # 1–11, or "off"; SERVER_COMPRESSION
+max_body        = 67108864        # bytes; negative: no limit; SERVER_MAX_BODY
+
+[server.headers]                  # SERVER_HEADERS_CSP, …
+enabled              = true       # false: none of them
+content_type_options = "nosniff"
+referrer_policy      = "strict-origin-when-cross-origin"
+frame_options        = "DENY"     # or SAMEORIGIN; "-" leaves a header out
+csp                  = "frame-ancestors 'none'"
+hsts                 = "8760h"    # sent on HTTPS requests; negative leaves it out
+hsts_subdomains      = false
+```
+
+- **`trusted_proxies`**: only from a peer it names does the engine read
+  `X-Forwarded-For` (else `Forwarded`) for the client's address, and
+  `X-Forwarded-Proto` for HTTPS. The client's address is what the login
+  throttle (`"identity"`) and the live socket's per-address cap count by:
+  behind a load balancer without it, every visitor is the balancer, and
+  with it the address is the nearest hop the trusted proxies didn't add —
+  one a client wrote itself is never believed. Per-visitor cache keys are
+  the visitor's session, not the address.
+- **`compression`**: brotli (gzip for browsers without it) at that level for
+  what pages and endpoints write; `off` for an app behind a proxy that
+  compresses, which sends fixed content (the runtime, stylesheets, island
+  chunks) as it is too. Live sockets' messages are compressed as before.
+- **`max_body`**: a request whose body is longer — a form, a push, an
+  endpoint's — is a 413 before the host hears of it. An endpoint's body
+  stays within its own cap (1 MiB, the protocol's) whatever `max_body`
+  allows. Upload fields keep their own limits (`max_size`), as a Go app's
+  do: `max_body` doesn't cut a file a field takes.
+- **`headers`**: each key replaces that header's default; `"-"` (for
+  `hsts`, a negative duration) leaves one out; `enabled = false` sends none,
+  and with another key set fails `ready`.
+
+A value that can't be served fails `ready` (`ready_failed`), naming the key
+and where it was set: an entry of `trusted_proxies` that is neither a CIDR
+nor an address, a `compression` outside 1–11, a `max_body` of 0, a frame
+option other than `DENY` or `SAMEORIGIN`, a control character in a header,
+or `enabled = false` beside another header key.
 
 ### Several replicas
 
