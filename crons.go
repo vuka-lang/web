@@ -439,6 +439,7 @@ func (s *scheduler) run(ctx context.Context, j *cronJob, at time.Time, manual bo
 	}
 	defer j.running.Store(false)
 	start := time.Now()
+	ctx = withTick(ctx, at, manual, start) // crons_host.go
 	for _, f := range s.app.cronCtx {
 		ctx = f(ctx)
 	}

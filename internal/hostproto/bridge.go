@@ -83,6 +83,9 @@ type Caps struct {
 	// Deferred ("deferred"): the host answers the load call, which a
 	// manifest whose components defer groups needs (vuka-lang/web#185).
 	Deferred bool
+	// Crons ("crons"): the host answers the cron call, which a manifest
+	// declaring crons needs (cron.go).
+	Crons bool
 	// Identity ("identity"): the host answers load_user, its results'
 	// session writes may sign the visitor in and out and report login
 	// attempts, and calls' visitors carry the signed-in user
@@ -154,6 +157,8 @@ func ParseCaps(names []string) Caps {
 			c.FormErrors = true
 		case CapDeferred:
 			c.Deferred = true
+		case CapCrons:
+			c.Crons = true
 		case CapIdentity:
 			c.Identity = true
 		}
@@ -217,6 +222,9 @@ func (c Caps) List() []string {
 	}
 	if c.Deferred {
 		out = append(out, CapDeferred)
+	}
+	if c.Crons {
+		out = append(out, CapCrons)
 	}
 	if c.Identity {
 		out = append(out, CapIdentity)
@@ -382,6 +390,10 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return lb.Load(ctx, req)
+		case "cron":
+			if r, ok, err := serveCron(ctx, b, params); ok { // cron.go
+				return r, err
+			}
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

@@ -107,6 +107,9 @@ type engine struct {
 	inflight inflight                     // the HTTP requests being served
 	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
+
+	// the manifest, once ready: its crons, which run_cron runs (crons.go)
+	manifest atomic.Pointer[host.Manifest]
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -531,6 +534,16 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return ups.Read(p)
+	case "run_cron": // crons.go
+		app, m := e.app.Load(), e.manifest.Load()
+		if app == nil || m == nil {
+			return nil, &host.Error{Code: "not_ready", Message: "run_cron before ready was answered"}
+		}
+		var p runCronParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return runCron(ctx, app, m, p)
 	case "refresh_user", "login_wait":
 		return e.identityCall(method, params) // identity.go
 	case "stop":
@@ -575,6 +588,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		return nil, nil, fmt.Errorf("the manifest's route %s names guards, and the host didn't declare the %q cap: a host answering the guard call lists it in ready's caps", r, hostproto.CapGuards)
 	}
 	if err := checkDeferredCap(m, caps); err != nil {
+		return nil, nil, err
+	}
+	if err := checkCrons(m, caps); err != nil { // crons.go
 		return nil, nil, err
 	}
 	if c, ok := onChangeComponent(m); ok && !caps.Bind { // bind.go
@@ -648,6 +664,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		return nil, nil, err
 	}
 	ln = connListener{ln, &e.conns}
+	e.manifest.Store(m)
 	e.app.Store(app)
 	return &http.Server{Handler: e.inflight.wrap(app.Handler()), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
 }
@@ -719,7 +736,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		return nil, nil, err
 	}
 	_, updates := b.(host.UpdateBridge)
-	base := []web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}
+	base := append([]web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind()}, cronOptions(m)...)
 	if m.CSS != "" {
 		base = append(base, csshook.File(m.CSS).(web.Option))
 	}
@@ -754,6 +771,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
+	registerCrons(app, m, b)
 	if _, ok := uploadField(m); ok {
 		serveUploads(app, ha.Uploads())
 	}
