@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/vuka-lang/web/v2/internal/hostengine"
@@ -35,6 +36,13 @@ func run(args []string) int {
 	fs.StringVar(&cfg.Addr, "addr", "", "the `address` to serve on (default \":\" + $PORT, else \":8080\")")
 	fs.BoolVar(&cfg.Dev, "dev", false, "development: internal errors in responses, the host's err frames logged")
 	fs.BoolVar(&cfg.SecureCookie, "secure-cookie", false, "the visitor's session cookie is Secure on every response, not only HTTPS ones (TLS ending at a proxy)")
+	fs.Func("trusted-proxies", "the `proxies` in front of the engine, comma-separated CIDRs or addresses, whose X-Forwarded-For and X-Forwarded-Proto it believes (default the app's [server] trusted_proxies)", func(s string) error {
+		cfg.TrustedProxies = append(cfg.TrustedProxies, strings.Split(s, ",")...)
+		return nil
+	})
+	fs.StringVar(&cfg.Compression, "compression", "", "how hard responses are compressed: a `level` from 1 (fastest) to 11 (smallest), or off (default the app's [server] compression, else 5)")
+	fs.Int64Var(&cfg.MaxBody, "max-body", 0, "the largest request body, in `bytes`; negative for no limit (default the app's [server] max_body, else 32 MiB)")
+	fs.BoolVar(&cfg.NoSecurityHeaders, "no-security-headers", false, "send no security headers (a proxy in front sets them); default the app's [server.headers]")
 	showVersion := fs.Bool("version", false, "print the engine's version (the web module's it was built from) and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
