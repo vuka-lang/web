@@ -64,7 +64,7 @@ func registerEndpoints(app *web.App, m *host.Manifest, b host.HostBridge) {
 		ep := ep
 		app.Handle(ep.Method, muxPattern(ep.Path), func(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 			return serveEndpoint(w, r.WithContext(ctx), ep, rb) // ctx: the request's, which keeps its flash messages
-		}, web.RouteName(m.Name+":"+ep.Method+" "+ep.Path))
+		}, web.RouteName(ep.Name)) // routes.go
 	}
 }
 
@@ -89,6 +89,7 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 		Endpoint: ep.Path,
 		Method:   ep.Method,
 		URL:      r.URL.RequestURI(),
+		Base:     web.MountPath(r.Context(), ""), // routes.go
 		Params:   params,
 		Query:    r.URL.Query(),
 		Headers:  map[string]string{},

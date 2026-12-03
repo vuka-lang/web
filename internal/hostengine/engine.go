@@ -812,7 +812,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
 			return document(m, pageTitle(ctx, m, c, r), tag, head...), nil
-		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
+		}, web.RouteName(r.Name)) // routes.go
 	}
 	registerEndpoints(app, m, b)
 	registerCrons(app, m, b)
