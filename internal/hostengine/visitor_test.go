@@ -20,6 +20,7 @@ import (
 	"github.com/vuka-lang/ui/v2/live/host"
 	"github.com/vuka-lang/ui/v2/live/host/hosttest"
 	"github.com/vuka-lang/web/v2/internal/hostproto"
+	"github.com/vuka-lang/web/v2/internal/store"
 )
 
 // Sessions (#167) end to end, over the real sockets: LayoutManifest's
@@ -374,22 +375,29 @@ func TestSessionsCap(t *testing.T) {
 
 // The store's writes and lifetime; an info's result writes no session.
 func TestVisitsStore(t *testing.T) {
-	s := newVisits()
-	s.apply("k", nil, []string{"x"}, time.Hour)
-	if len(s.m) != 0 {
+	s, ctx := newVisits(), context.Background()
+	values := func(key string) map[string]any {
+		v, err := s.values(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	s.apply(ctx, "k", nil, []string{"x"}, time.Hour)
+	if s.st.(*store.MemoryStore).Len() != 0 {
 		t.Fatal("a delete made a session")
 	}
-	s.apply("k", map[string]any{"a": 1.0, "b": "x"}, nil, time.Hour)
-	s.apply("k", map[string]any{"a": 2.0}, []string{"b"}, time.Hour)
-	if got := js(s.values("k")); got != `{"a":2}` {
+	s.apply(ctx, "k", map[string]any{"a": 1.0, "b": "x"}, nil, time.Hour)
+	s.apply(ctx, "k", map[string]any{"a": 2.0}, []string{"b"}, time.Hour)
+	if got := js(values("k")); got != `{"a":2}` {
 		t.Fatalf("values %s", got)
 	}
-	s.move("k", "n", time.Hour)
-	if len(s.values("k")) != 0 || js(s.values("n")) != `{"a":2}` {
+	s.move(ctx, "k", "n", time.Hour)
+	if len(values("k")) != 0 || js(values("n")) != `{"a":2}` {
 		t.Fatal("move")
 	}
-	s.apply("e", map[string]any{"a": 1.0}, nil, -time.Second)
-	if !s.ended("e") || len(s.values("e")) != 0 {
+	s.apply(ctx, "e", map[string]any{"a": 1.0}, nil, -time.Second)
+	if ended, _ := s.ended(ctx, "e"); !ended || len(values("e")) != 0 {
 		t.Fatal("an ended session")
 	}
 	if checkValues(map[string]any{"": 1}) == nil {

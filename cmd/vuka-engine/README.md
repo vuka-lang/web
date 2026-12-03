@@ -516,18 +516,49 @@ Through the relay (the channel `vuka:<app>`):
   every engine's members. An engine that stops says so, and one not heard
   from for 30s leaves with its members.
 - **crons**: each tick is claimed with `SET vuka:<app>:cron:<name>:<tick>
-  NX PX 3600000`, so one engine runs it.
+  <holder> NX PX 3600000` — a lease of the store seam's on the relay —
+  so one engine runs it.
 
 What stays an engine's own: its live pages and their sockets (the load
 balancer must keep a socket on the engine that accepted it — any balancer
 does for a WebSocket; the event-stream fallback needs affinity), parked
-pages awaiting their rejoin, the visitors' sessions and sign-ins and the
-login throttle (route a visitor to one engine — cookie or address
-affinity — or they sign in again on another), uploads, both caches'
-values, and its host's workers and processes. `ready` fails on
+pages awaiting their rejoin, uploads, both caches' values, and its host's
+workers and processes — and, on the default memory store, the visitors'
+sessions and sign-ins, tokens and the login throttle (route a visitor to
+one engine — cookie or address affinity — or they sign in again on
+another; a shared store below removes that). `ready` fails on
 `replicas` above 1 without a relay, a relay without a `live_key`, a
 `live_key` under 32 bytes, a URL that isn't `redis://` or `rediss://`,
 and a relay that doesn't answer.
+
+### The store
+
+Where the engine keeps what outlives a request (#226): the visitors'
+sessions and sign-ins, users' versions and revocations, opaque tokens,
+the login throttle's counts and — without a relay — cron tick claims. The
+app's `[server] store` (`SERVER_STORE`, `--store`; the host declares it
+beside `relay`):
+
+| `store` | where | restart | engines |
+|---|---|---|---|
+| `memory` (default) | the engine's memory | signs everyone out, ends tokens | each its own |
+| `redis` | the relay's Redis, keys `vuka:<app>:…` | kept | shared |
+| `db` | the table `vuka_store` of the app's `[db]` database (SQLite, PostgreSQL, MySQL; made when missing) | kept | shared |
+
+`ready` fails on `redis` without a `relay` (and so a `live_key`), on `db`
+without a `[db]` url, and on another value. On a shared store a sign-in,
+a session's values, a token and the throttle's counts are every engine's
+— a visitor needs no affinity, only its socket does — and a sign-out,
+`refresh_user` or `revoke_user` on one engine reaches the next call on
+every other (a live page elsewhere is refused at its next event, closed
+at its next check). The page cache and the shared cache's values stay
+each engine's memory. A store that can't be reached answers a request
+needing the session 503, lets a login through unthrottled (logged), and
+skips a cron tick (logged). The store holds hashes, never a cookie or a
+token; a session's values are the app's data — protect the store as the
+database. `internal/store` is the seam: get/set with a ttl,
+compare-and-swap, delete, leases (acquire, renew, release), a watch on
+the memory backend.
 
 ### Islands
 
