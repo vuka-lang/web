@@ -469,6 +469,8 @@ func (e *env) eval(x any) (any, error) {
 			}
 		}()
 		switch k {
+		case "url":
+			out = e.link(a.(map[string]any), sub)
 		case "concat":
 			var b strings.Builder
 			for _, y := range asList(a) {
@@ -630,4 +632,40 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// link is the {"url": {name, args, query}} expression: the route's URL as
+// an SDK's reverse writes it (host.LinkURL over the app's route names, the
+// call's base in front).
+func (e *env) link(a map[string]any, sub func(any) any) string {
+	var paths []string
+	named, declared := map[string]string{}, map[string]bool{}
+	for _, p := range e.h.app.Pages {
+		paths = append(paths, p.Path)
+		if p.Route != "" {
+			named[p.Route], declared[p.Path] = p.Path, true
+		}
+	}
+	for _, ep := range e.h.app.Endpoints {
+		paths = append(paths, ep.Path)
+	}
+	for p, n := range host.DefaultRouteNames(paths) {
+		if _, taken := named[n]; !taken && !declared[p] {
+			named[n] = p
+		}
+	}
+	var args []any
+	for _, y := range asList(a["args"]) {
+		args = append(args, sub(y))
+	}
+	q := map[string]any{}
+	qm, _ := a["query"].(map[string]any)
+	for k, y := range qm {
+		q[k] = sub(y)
+	}
+	u, err := host.LinkURL(named[str(a["name"])], args, q)
+	if err != nil {
+		panic(evalErr{err})
+	}
+	return str(e.p["base"]) + u
 }
