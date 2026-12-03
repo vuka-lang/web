@@ -313,6 +313,7 @@ func (e *engine) kvCall(ctx context.Context, method string, params json.RawMessa
 		if err != nil {
 			return nil, err
 		}
+		e.obs.cacheResult(kvCacheKind, hit) // observe.go
 		return kvGetResult{Hit: hit, Value: val, Fill: token}, nil
 	case "cache_set":
 		var p kvSetParams
