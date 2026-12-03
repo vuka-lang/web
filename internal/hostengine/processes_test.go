@@ -365,3 +365,25 @@ func TestEngineProcessesRefusals(t *testing.T) {
 		t.Fatal("a process serving another app joined")
 	}
 }
+
+// Every process of a host shares the one cache: a value one connection
+// sets, another reads, and a delete over a third is seen by all.
+func TestEngineProcessesShareCache(t *testing.T) {
+	h := newProcHost(t)
+	h.mu.Lock()
+	h.params = map[string]any{"manifest": json.RawMessage(hosttest.AppManifest), "caps": []string{"update", "cache"}}
+	h.mu.Unlock()
+	startProcs(t, h, 3, nil)
+	kvSet(t, h.conn(0), "greeting", "hello", 0)
+	for i := 1; i < 3; i++ {
+		if got := kvGet(t, h.conn(i), "greeting"); got != `"hello"` {
+			t.Fatalf("process %d reads %q", i, got)
+		}
+	}
+	if err := h.conn(2).Call(context.Background(), "cache_delete", map[string]any{"key": "greeting"}, nil); err != nil {
+		t.Fatalf("cache_delete: %v", err)
+	}
+	if got := kvGet(t, h.conn(1), "greeting"); got != "" {
+		t.Fatalf("after the delete process 1 reads %q", got)
+	}
+}
