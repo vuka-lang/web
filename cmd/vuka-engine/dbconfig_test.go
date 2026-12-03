@@ -10,7 +10,7 @@ import (
 func TestConfigHostDB(t *testing.T) {
 	db := map[string]any{"section": "db", "fields": map[string]any{"url": "string", "pool_size": "int"},
 		"defaults": map[string]any{"pool_size": 10}, "from": "vuka.db"}
-	e := startConfigEngine(t, "[db]\nurl = \"sqlite:///app.db\"\n", []any{db}, nil)
+	e := startConfigEngine(t, "[db]\nurl = \"sqlite:///app.db\"\n", []any{db}, []string{"--addr", freeAddr(t)})
 	if e.readyErr != nil {
 		t.Fatalf("ready: %v", e.readyErr)
 	}
@@ -21,7 +21,7 @@ func TestConfigHostDB(t *testing.T) {
 	e.stop(t)
 
 	// the environment wins over the file, as for any section
-	e = startConfigEngine(t, "[db]\nurl = \"sqlite:///app.db\"\n", []any{db}, nil, "DB_URL=sqlite:///other.db")
+	e = startConfigEngine(t, "[db]\nurl = \"sqlite:///app.db\"\n", []any{db}, []string{"--addr", freeAddr(t)}, "DB_URL=sqlite:///other.db")
 	if e.readyErr != nil {
 		t.Fatalf("ready: %v", e.readyErr)
 	}
