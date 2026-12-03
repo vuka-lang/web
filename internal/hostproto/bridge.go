@@ -83,6 +83,10 @@ type Caps struct {
 	// Deferred ("deferred"): the host answers the load call, which a
 	// manifest whose components defer groups needs (vuka-lang/web#185).
 	Deferred bool
+	// Cache ("cache"): the host may call cache_purge, dropping the page
+	// cache's entries by tag (vuka-lang/web#202). The engine keeps the
+	// caches a manifest declares whatever the caps.
+	Cache bool
 }
 
 // The caps' names in ready's "caps".
@@ -104,6 +108,7 @@ const (
 	CapPush        = "push"
 	CapFormErrors  = "form_errors"
 	CapDeferred    = "deferred"
+	CapCache       = "cache"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -148,6 +153,8 @@ func ParseCaps(names []string) Caps {
 			c.FormErrors = true
 		case CapDeferred:
 			c.Deferred = true
+		case CapCache:
+			c.Cache = true
 		}
 	}
 	return c
@@ -209,6 +216,9 @@ func (c Caps) List() []string {
 	}
 	if c.Deferred {
 		out = append(out, CapDeferred)
+	}
+	if c.Cache {
+		out = append(out, CapCache)
 	}
 	return out
 }
