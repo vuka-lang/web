@@ -83,6 +83,14 @@ type Caps struct {
 	// Deferred ("deferred"): the host answers the load call, which a
 	// manifest whose components defer groups needs (vuka-lang/web#185).
 	Deferred bool
+	// Crons ("crons"): the host answers the cron call, which a manifest
+	// declaring crons needs (cron.go).
+	Crons bool
+	// Identity ("identity"): the host answers load_user, its results'
+	// session writes may sign the visitor in and out and report login
+	// attempts, and calls' visitors carry the signed-in user
+	// (vuka-lang/web#180, identity.go). It needs Session.
+	Identity bool
 	// Cache ("cache"): the host may call cache_purge, dropping the page
 	// cache's entries by tag (vuka-lang/web#202). The engine keeps the
 	// caches a manifest declares whatever the caps.
@@ -108,6 +116,7 @@ const (
 	CapPush        = "push"
 	CapFormErrors  = "form_errors"
 	CapDeferred    = "deferred"
+	CapIdentity    = "identity"
 	CapCache       = "cache"
 )
 
@@ -153,6 +162,10 @@ func ParseCaps(names []string) Caps {
 			c.FormErrors = true
 		case CapDeferred:
 			c.Deferred = true
+		case CapCrons:
+			c.Crons = true
+		case CapIdentity:
+			c.Identity = true
 		case CapCache:
 			c.Cache = true
 		}
@@ -216,6 +229,12 @@ func (c Caps) List() []string {
 	}
 	if c.Deferred {
 		out = append(out, CapDeferred)
+	}
+	if c.Crons {
+		out = append(out, CapCrons)
+	}
+	if c.Identity {
+		out = append(out, CapIdentity)
 	}
 	if c.Cache {
 		out = append(out, CapCache)
@@ -367,6 +386,10 @@ func Serve(b host.HostBridge) Handler {
 			if r, ok, err := serveChange(ctx, b, params); ok { // bind.go
 				return r, err
 			}
+		case "load_user":
+			if r, ok, err := serveLoadUser(ctx, b, params); ok { // identity.go
+				return r, err
+			}
 		case "load":
 			lb, ok := b.(host.LoadBridge)
 			if !ok {
@@ -377,6 +400,10 @@ func Serve(b host.HostBridge) Handler {
 				return nil, err
 			}
 			return lb.Load(ctx, req)
+		case "cron":
+			if r, ok, err := serveCron(ctx, b, params); ok { // cron.go
+				return r, err
+			}
 		case "unmount":
 			var req host.UnmountRequest
 			if err := unmarshal(params, &req); err != nil {

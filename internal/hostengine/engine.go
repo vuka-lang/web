@@ -107,7 +107,11 @@ type engine struct {
 	cache    *pageCache                   // the app's page cache (pagecache.go); nil: none
 	caps     hostproto.Caps               // what the host declared, once ready
 	inflight inflight                     // the HTTP requests being served
+	ident    atomic.Pointer[identity]     // the visitors' sign-ins (identity.go), with the identity cap
 	conns    conns                        // the HTTP connections, by state
+
+	// the manifest, once ready: its crons, which run_cron runs (crons.go)
+	manifest atomic.Pointer[host.Manifest]
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -538,6 +542,18 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return ups.Read(p)
+	case "run_cron": // crons.go
+		app, m := e.app.Load(), e.manifest.Load()
+		if app == nil || m == nil {
+			return nil, &host.Error{Code: "not_ready", Message: "run_cron before ready was answered"}
+		}
+		var p runCronParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return runCron(ctx, app, m, p)
+	case "refresh_user", "login_wait":
+		return e.identityCall(method, params) // identity.go
 	case "stop":
 		if e.app.Load() == nil {
 			return nil, &host.Error{Code: "not_ready", Message: "stop before ready was answered"}
@@ -582,6 +598,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err := checkDeferredCap(m, caps); err != nil {
 		return nil, nil, err
 	}
+	if err := checkCrons(m, caps); err != nil { // crons.go
+		return nil, nil, err
+	}
 	if c, ok := onChangeComponent(m); ok && !caps.Bind { // bind.go
 		return nil, nil, fmt.Errorf("the manifest's component %s declares on_change, and the host didn't declare the %q cap: a host answering the change call lists it in ready's caps", c, hostproto.CapBind)
 	}
@@ -613,9 +632,21 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		bridge = e.mounted
 	}
 	var opts []web.Option
+	// the app's routes, for its events' gates (identity.go)
+	var gates *host.App
 	if caps.Session { // visitor.go
 		v := &visitors{store: newVisits(), secure: e.cfg.SecureCookie}
+		if caps.Identity { // identity.go
+			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: conn, Caps: caps}); err != nil {
+				return nil, nil, err
+			}
+			v.routeGate = func(p string) *host.Gate { return gates.RouteGate(p) }
+			e.ident.Store(v.ident)
+		}
 		bridge, opts = visitorBridge{bridge, v}, v.options()
+	}
+	if err := checkIdentityCap(m, caps); err != nil {
+		return nil, nil, err
 	}
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
@@ -628,6 +659,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if err != nil {
 		return nil, nil, err
 	}
+	gates = ha
 	e.uploads.Store(ha.Uploads())
 	if e.cache != nil {
 		e.cache.bind(ha)
@@ -647,6 +679,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		return nil, nil, err
 	}
 	ln = connListener{ln, &e.conns}
+	e.manifest.Store(m)
 	e.app.Store(app)
 	return &http.Server{Handler: e.inflight.wrap(app.Handler()), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
 }
@@ -718,7 +751,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		return nil, nil, err
 	}
 	_, updates := b.(host.UpdateBridge)
-	base := []web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind(), web.NoCrons()}
+	base := append([]web.Option{web.Only("none"), web.NoDotEnv(), web.NoTailwind()}, cronOptions(m)...)
 	if m.CSS != "" {
 		base = append(base, csshook.File(m.CSS).(web.Option))
 	}
@@ -738,6 +771,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
+			if err := gatePage(ctx, r.Auth); err != nil { // identity.go
+				return nil, err
+			}
 			if err := guardPage(ctx, ha, r.Path); err != nil {
 				return nil, err
 			}
@@ -750,6 +786,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		}, web.RouteName(m.Name+"."+c.Name+":"+r.Path))
 	}
 	registerEndpoints(app, m, b)
+	registerCrons(app, m, b)
 	if _, ok := uploadField(m); ok {
 		serveUploads(app, ha.Uploads())
 	}

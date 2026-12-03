@@ -27,6 +27,7 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 | `--config-dump` | at `ready`, print the app's effective configuration (every key, its value, layer and source) on stdout and exit: status 0, or 1 with the errors on stderr |
 | `--secure-cookie` | the visitor's session cookie (the `"session"` cap) is `Secure` on every response, not only HTTPS ones: for TLS ending at a proxy that doesn't send `X-Forwarded-Proto: https` |
 | `--dev` | development (`VUKA_DEV=1` for the web app): internal errors in responses, the readable runtime, the toolbar, and each `err` frame the host answers with logged with its code and message |
+| `--version` | print `vuka-engine <version>` — the version of the web module it was built from (a pseudo-version for a commit, `(devel)` when unknown) — and exit; `vuka version` reads it to warn when the engine and `vuka` drift apart |
 
 ## Lifecycle
 

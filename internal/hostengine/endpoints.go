@@ -78,6 +78,9 @@ func serveEndpoint(w http.ResponseWriter, r *http.Request, ep *host.Endpoint, rb
 	if err != nil {
 		return err
 	}
+	if refused, err := gateEndpoint(w, r, ep.Auth); refused { // identity.go
+		return err
+	}
 	body, err := requestBody(r)
 	if err != nil {
 		return err
