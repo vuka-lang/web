@@ -208,6 +208,8 @@ func TestEngineGuardsNavigate(t *testing.T) {
 	if m.Type != live.PatchMsg || m.Error != "" {
 		t.Fatalf("pass: %+v", m)
 	}
+	// the old page's unmount is a notification, sent beside the reply
+	waitFor(t, "the old page's unmount", func() bool { return strings.Count(callsOf(h), ",") >= 2 })
 	if got := callsOf(h); got != "guard admin,unmount,mount" && got != "guard admin,mount,unmount" {
 		t.Fatalf("calls %s", got)
 	}
