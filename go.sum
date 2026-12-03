@@ -63,5 +63,5 @@ modernc.org/memory v1.5.0 h1:N+/8c5rE6EqugZwHii4IFsaJ7MUhoWX07J5tC/iI5Ds=
 modernc.org/memory v1.5.0/go.mod h1:PkUhL0Mugw21sHPeskwZW4D6VscE/GQJOnIpCnW6pSU=
 modernc.org/sqlite v1.23.1 h1:nrSBg4aRQQwq59JpvGEQ15tNxoO5pX/kUjcRNwSAGQM=
 modernc.org/sqlite v1.23.1/go.mod h1:OrDj17Mggn6MhE+iPbBNf7RGKODDE9NFT0f3EwDzJqk=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261203153110-0bb3f849d232 h1:ZX/d9+C+6iUhUZBESYfX1/oJAWWcZvdV2URVVLE2ruc=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261203153110-0bb3f849d232/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
+github.com/vuka-lang/ui/v2 v2.26.1-0.20261203154014-827030ac1977 h1:IpC2uAS/ZdFtZYJSSviAYdL4wY82v2n2lyMId9DKWPU=
+github.com/vuka-lang/ui/v2 v2.26.1-0.20261203154014-827030ac1977/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
