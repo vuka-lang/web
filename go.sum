@@ -30,14 +30,8 @@ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/vuka-lang/orm/v2 v2.18.0 h1:mSqqbEFs6yGORSQMdKSeL6wzOGQYYCkcXUVIXPRFb9k=
 github.com/vuka-lang/orm/v2 v2.18.0/go.mod h1:0o9nj3EulmDuJAe4VhjQNE9N6tXEuOXfh6aFJmV7ZEw=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261202234254-7e11d45b7822 h1:gHM3YPTKZ3xRGABrSrZkUHdjU3rwZO9UUhHJb4N+SN8=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261202234254-7e11d45b7822/go.mod h1:161hrySfGARy2XOJdlPs8eqGEyTV3QHtqmMbsnPhh+I=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261203135754-f092a0c1250f h1:Y73JH0KMHiirZMsotItIgUIyJjKg7j9ypR3G7Hpl/Ps=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261203135754-f092a0c1250f/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261203151609-270caf2e689a h1:WO23l1+P8dvPKOK0zP6oyq1ftMH5xpYEbHZIWbLCPAA=
-github.com/vuka-lang/ui/v2 v2.26.1-0.20261203151609-270caf2e689a/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
-github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202234201-110f97dcf2d0 h1:csnWtufqjDr5yuA05o+tfhR+NYy6HQlqnfUh+4NgOvc=
-github.com/vuka-lang/vuka/v2 v2.26.1-0.20261202234201-110f97dcf2d0/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
+github.com/vuka-lang/ui/v2 v2.26.1-0.20261203152634-179718767d18 h1:lU2KOOjpE00psdLRb30ByiOYFEZJPaGq4tRsZ8d7V7s=
+github.com/vuka-lang/ui/v2 v2.26.1-0.20261203152634-179718767d18/go.mod h1:9S2K1QuiQ2iqzqQHH4W5e9xosVVHGVWng1aG3XEC1hk=
 github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203135649-ce16ba612a74 h1:wJOjQjJJTYt++MxdZusO66eiFwqwebJLOQ/K0fSOtB8=
 github.com/vuka-lang/vuka/v2 v2.26.1-0.20261203135649-ce16ba612a74/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
