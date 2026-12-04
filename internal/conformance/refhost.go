@@ -131,6 +131,7 @@ var refCaps = []string{
 	"update", "resubscribe", "endpoints", "guards", "layouts", "streams", "presence",
 	"uploads", "errors", "flash", "session", "config", "context", "bind", "kit", "push",
 	"form_errors", "deferred", "crons", "identity", "cache", "stream", "raw",
+	"jobs",
 }
 
 type refRunning struct {
@@ -221,6 +222,8 @@ func (h *refHost) answer(ctx context.Context, method string, p params) (any, err
 		return h.context(p)
 	case "cron":
 		return h.cron(ctx, p)
+	case "job":
+		return h.job(ctx, p) // refjobs.go
 	case "load_user":
 		return h.loadUser(p)
 	case "request_raw", "stream_cancel": // refstream.go
