@@ -103,6 +103,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		if p.Auth != "" {
 			r["auth"] = gate(p.Auth)
 		}
+		if p.Limit != nil {
+			r["limit"] = p.Limit
+		}
 		routes = append(routes, r)
 	}
 	m["routes"], m["components"] = routes, components
@@ -178,6 +181,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		}
 		if ep.Auth != "" {
 			e["auth"] = gate(ep.Auth)
+		}
+		if ep.Limit != nil {
+			e["limit"] = ep.Limit
 		}
 		eps = append(eps, e)
 	}

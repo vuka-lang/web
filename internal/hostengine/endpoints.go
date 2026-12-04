@@ -58,11 +58,20 @@ var EndpointStatus = map[string]int{
 
 // registerEndpoints adds m's endpoints to app, answered by b's request
 // call when b is a host.RequestBridge.
-func registerEndpoints(app *web.App, m *host.Manifest, b host.HostBridge) {
+func registerEndpoints(app *web.App, m *host.Manifest, b host.HostBridge, lim *limits) {
 	rb, _ := b.(host.RequestBridge)
 	for _, ep := range m.Endpoints {
 		ep := ep
+		// the endpoint's limit: its own, else a covering API prefix's
+		// budget; the app's rides resolve (ratelimit.go)
+		declared, scope := ep.Limit, "e:"+ep.Method+" "+ep.Path
+		if declared == nil {
+			declared, scope = apiLimit(m, ep.Path)
+		}
 		app.Handle(ep.Method, muxPattern(ep.Path), func(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+			if err := lim.request(ctx, w, r, scope, declared); err != nil { // ratelimit.go
+				return err
+			}
 			return serveEndpoint(w, r.WithContext(ctx), ep, rb) // ctx: the request's, which keeps its flash messages
 		}, web.RouteName(ep.Name)) // routes.go
 	}

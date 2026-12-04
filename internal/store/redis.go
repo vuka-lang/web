@@ -14,8 +14,9 @@ import (
 
 // RedisStore is the redis backend: every key under the store's prefix, on
 // a few connections. Its commands are Redis's oldest — GET, SET (NX, PX),
-// DEL and WATCH/MULTI/EXEC for the swaps — so any server or compatible
-// service takes them; no script runs on the server.
+// DEL, INCR and PEXPIRE for the counters, and WATCH/MULTI/EXEC for the
+// swaps — so any server or compatible service takes them; no script runs
+// on the server.
 type RedisStore struct {
 	prefix string
 	conns  []*redis.Client
@@ -102,6 +103,31 @@ func (s *RedisStore) Set(ctx context.Context, key string, val []byte, ttl time.D
 	}
 	_, err := s.conn().Do(ctx, args...)
 	return err
+}
+
+// Incr is INCR, and — for a fresh counter — PEXPIRE: both commands any
+// Redis-compatible server takes. The window's index rides the key, so a
+// counter whose PEXPIRE was lost (a connection cut between the two) is
+// never read again, only left for the server's memory until it is swept.
+func (s *RedisStore) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	if err := checkKey(key); err != nil {
+		return 0, err
+	}
+	c := s.conn()
+	r, err := c.Do(ctx, "INCR", s.prefix+key)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := r.(int64)
+	if !ok {
+		return 0, fmt.Errorf("store: INCR answered %T", r)
+	}
+	if n == 1 && ttl > 0 {
+		if _, err := c.Do(ctx, "PEXPIRE", s.prefix+key, px(ttl)); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
 }
 
 func (s *RedisStore) Delete(ctx context.Context, key string) error {

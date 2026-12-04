@@ -40,7 +40,7 @@ type SQLStore struct {
 const Table = "vuka_store"
 
 type sqlQueries struct {
-	get, set, del, insert, update, release, expired, sweep string
+	get, set, del, insert, update, release, expired, sweep, incr string
 }
 
 // OpenSQL is a store on db, whose dialect is sqlite, postgres or mysql:
@@ -96,12 +96,16 @@ func (s *SQLStore) queries() sqlQueries {
 	if s.dialect == "mysql" {
 		q.set = "INSERT INTO " + t + " (k, v, x, n) VALUES (?, ?, ?, 1) ON DUPLICATE KEY UPDATE v = VALUES(v), x = VALUES(x), n = n + 1"
 		q.insert = "INSERT IGNORE INTO " + t + " (k, v, x, n) VALUES (?, ?, ?, 1)"
+		// the count comes back without a second query: 1 row affected is a
+		// fresh counter (1); 2 is an update, LAST_INSERT_ID carrying n
+		q.incr = "INSERT INTO " + t + " (k, v, x, n) VALUES (?, ?, ?, 1) ON DUPLICATE KEY UPDATE n = LAST_INSERT_ID(n + 1)"
 	} else {
 		q.set = "INSERT INTO " + t + " (k, v, x, n) VALUES (?, ?, ?, 1) ON CONFLICT (k) DO UPDATE SET v = excluded.v, x = excluded.x, n = " + t + ".n + 1"
 		q.insert = "INSERT INTO " + t + " (k, v, x, n) VALUES (?, ?, ?, 1) ON CONFLICT (k) DO NOTHING"
+		q.incr = "INSERT INTO " + t + " (k, v, x, n) VALUES (?, ?, ?, 1) ON CONFLICT (k) DO UPDATE SET n = " + t + ".n + 1 RETURNING n"
 	}
-	q.get, q.set, q.del, q.insert, q.update, q.release, q.expired, q.sweep =
-		ph(q.get), ph(q.set), ph(q.del), ph(q.insert), ph(q.update), ph(q.release), ph(q.expired), ph(q.sweep)
+	q.get, q.set, q.del, q.insert, q.update, q.release, q.expired, q.sweep, q.incr =
+		ph(q.get), ph(q.set), ph(q.del), ph(q.insert), ph(q.update), ph(q.release), ph(q.expired), ph(q.sweep), ph(q.incr)
 	return q
 }
 
@@ -161,6 +165,37 @@ func (s *SQLStore) Delete(ctx context.Context, key string) error {
 	}
 	_, err := s.db.ExecContext(ctx, s.q.del, s.prefix+key)
 	return err
+}
+
+// Incr is one upsert adding one (RETURNING the count; on MySQL
+// LAST_INSERT_ID carries it) — after dropping the key's ended row, so an
+// ended counter counts from 1 again.
+func (s *SQLStore) Incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	if err := checkKey(key); err != nil {
+		return 0, err
+	}
+	k := s.prefix + key
+	if _, err := s.db.ExecContext(ctx, s.q.expired, k, s.ms()); err != nil {
+		return 0, err
+	}
+	defer s.wrote(ctx)
+	if s.dialect == "mysql" {
+		res, err := s.db.ExecContext(ctx, s.q.incr, k, []byte{}, s.until(ttl))
+		if err != nil {
+			return 0, err
+		}
+		if rows, err := res.RowsAffected(); err != nil {
+			return 0, err
+		} else if rows == 1 { // inserted: a fresh counter
+			return 1, nil
+		}
+		return res.LastInsertId()
+	}
+	var n int64
+	if err := s.db.QueryRowContext(ctx, s.q.incr, k, []byte{}, s.until(ttl)).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (s *SQLStore) CompareAndSwap(ctx context.Context, key string, old, val []byte, ttl time.Duration) (bool, error) {
