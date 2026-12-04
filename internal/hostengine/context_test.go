@@ -263,3 +263,72 @@ func TestEngineContextNeedsCap(t *testing.T) {
 		t.Fatal("the engine didn't exit")
 	}
 }
+
+
+// failingShopHost answers the site variable's context call with an error,
+// as the SDK answers when the app's processor raised.
+type failingShopHost struct{ *shopHost }
+
+func (f *failingShopHost) Context(ctx context.Context, req host.ContextRequest) (host.ContextResult, error) {
+	if req.Name == "site" {
+		return host.ContextResult{}, &host.Error{Code: "internal", Message: "app.py:4: the context processor site raised"}
+	}
+	return f.shopHost.Context(ctx, req)
+}
+
+// startFailingShop starts the shop with the failing host serving its
+// protocol socket.
+func startFailingShop(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	_, s := newShopHost(t)
+	f := &failingShopHost{shopHost: s}
+	fh := &testHost{Fake: s.Fake, sock: filepath.Join(dir, "fail.sock"), conn: make(chan *hostproto.Conn, 1)}
+	ln, err := net.Listen("unix", fh.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		pc := hostproto.New(c, hostproto.Serve(f))
+		t.Cleanup(func() { pc.Close() })
+		fh.conn <- pc
+	}()
+	base, _, _, _ := startEngineReady(t, fh, Config{}, map[string]any{
+		"manifest": json.RawMessage(contextManifest),
+		"caps":     []string{"layouts", "context"},
+	})
+	return base
+}
+
+// A failing context processor is loud in development: the page's render
+// fails with the host's located message instead of showing the variable
+// empty with nothing but a console line (#218). Production keeps the
+// empty value and the page serves.
+func TestEngineContextFailureLoud(t *testing.T) {
+	t.Run("development", func(t *testing.T) {
+		t.Setenv("VUKA_DEV", "1")
+		base := startFailingShop(t)
+		code, page := get(t, base+"/")
+		if code != 500 || !strings.Contains(page, "app.py:4") || !strings.Contains(page, "the template variable site") {
+			t.Fatalf("GET /: %d %s", code, page)
+		}
+	})
+	t.Run("production", func(t *testing.T) {
+		t.Setenv("VUKA_DEV", "")
+		t.Setenv("VUKA_ENV", "")
+		base := startFailingShop(t)
+		code, page := get(t, base+"/")
+		if code != 200 || !strings.Contains(page, "<header></header>") {
+			t.Fatalf("GET /: %d %s", code, page)
+		}
+	})
+}
