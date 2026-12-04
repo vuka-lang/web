@@ -264,7 +264,6 @@ func TestEngineContextNeedsCap(t *testing.T) {
 	}
 }
 
-
 // failingShopHost answers the site variable's context call with an error,
 // as the SDK answers when the app's processor raised.
 type failingShopHost struct{ *shopHost }
