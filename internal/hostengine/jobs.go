@@ -268,9 +268,13 @@ func (r *jobRunner) claimDue(queue string) time.Duration {
 		}
 		r.mu.Lock()
 		full := r.downing || r.active[queue] >= jobQueueWorkers
+		_, mine := r.running[ent.ID]
 		r.mu.Unlock()
 		if full {
 			break
+		}
+		if mine {
+			continue // this engine runs it now: Acquire by its own holder would renew, not refuse
 		}
 		got, err := r.st.Acquire(r.ctx, jobLeaseKey(ent.ID), r.id, lease)
 		if err != nil || !got {

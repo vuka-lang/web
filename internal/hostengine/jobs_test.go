@@ -484,3 +484,27 @@ func TestJobsShutdownRequeues(t *testing.T) {
 type jobCallerFunc func(ctx context.Context, req hostproto.JobRequest) error
 
 func (f jobCallerFunc) Job(ctx context.Context, req hostproto.JobRequest) error { return f(ctx, req) }
+
+// BenchmarkJobsThroughput is the queue's sanity number: enqueue → claim →
+// run → settle on the memory store with a no-op host, 4 workers.
+func BenchmarkJobsThroughput(b *testing.B) {
+	st := store.NewMemory(nil)
+	defer st.Close()
+	m := &host.Manifest{Jobs: []*host.Job{{Name: "send"}}}
+	done := make(chan struct{}, 1024)
+	r := newJobRunner(st, jobCallerFunc(func(ctx context.Context, req hostproto.JobRequest) error {
+		done <- struct{}{}
+		return nil
+	}), m, b.Logf)
+	r.start()
+	defer r.stop(context.Background())
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		if _, err := r.enqueue(context.Background(), jobEnqueueParams{Name: "send"}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for n := 0; n < b.N; n++ {
+		<-done
+	}
+}
