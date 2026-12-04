@@ -70,6 +70,11 @@ type Config struct {
 	// Store is the app's [server] store (storeconfig.go) when set here
 	// (--store); else its configuration's: memory, redis or db.
 	Store string
+	// CallTimeout is the app's [server] call_timeout (calltimeout.go)
+	// when set here — the flag: a duration, or "off" — else its
+	// configuration's: how long one host call may run before it fails
+	// and the engine probes its process (60s unset; 0/off for none).
+	CallTimeout string
 
 	Log *log.Logger // nil: stderr
 
@@ -148,6 +153,9 @@ type engine struct {
 	streams atomic.Pointer[streams] // the requests a host streams to or reads (streams.go), once ready
 
 	obs *observer // health and metrics (observe.go); nil: neither
+
+	callT time.Duration // the call timeout (calltimeout.go), once ready; 0: none
+	wd    *watchdog     // the stuck-process watchdog; nil with no call timeout
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -723,6 +731,13 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	// the store under sessions, tokens, the throttle and cron claims (storeconfig.go)
 	if e.store, err = e.openStore(ctx, m, caps, rs); err != nil {
 		return nil, nil, err
+	}
+	// the call timeout and the stuck-process watchdog (calltimeout.go)
+	if e.callT, err = callTimeout(e.cfg, hosted(m, caps)); err != nil {
+		return nil, nil, err
+	}
+	if e.callT > 0 {
+		e.wd = &watchdog{replaceable: e.procs.replaceable, logf: e.logf}
 	}
 	hp := hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}
 	var hb host.HostBridge = hp

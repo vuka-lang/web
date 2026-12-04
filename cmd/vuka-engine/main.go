@@ -44,6 +44,7 @@ func run(args []string) int {
 	fs.Int64Var(&cfg.MaxBody, "max-body", 0, "the largest request body, in `bytes`; negative for no limit (default the app's [server] max_body, else 32 MiB)")
 	fs.StringVar(&cfg.Store, "store", "", "where sessions, sign-ins, tokens, the login throttle and cron claims are kept: `memory`, redis (the relay's) or db (the app's [db]); default the app's [server] store, else memory")
 	fs.BoolVar(&cfg.NoSecurityHeaders, "no-security-headers", false, "send no security headers (a proxy in front sets them); default the app's [server.headers]")
+	fs.StringVar(&cfg.CallTimeout, "call-timeout", "", "how long one host call may run, a `duration` (\"30s\") or off; past it the call fails and a process that stopped answering is replaced (default the app's [server] call_timeout, else 60s)")
 	fs.StringVar(&cfg.Health, "health", "", "the `path` of the health endpoint, or off (default the app's [server] health, else /healthz)")
 	fs.StringVar(&cfg.Metrics, "metrics", "", "where Prometheus metrics are served: a `path` of the app's port, an address of their own (\":9100\"), or off (default the app's [server] metrics, else off)")
 	showVersion := fs.Bool("version", false, "print the engine's version (the web module's it was built from) and exit")

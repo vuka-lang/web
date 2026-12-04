@@ -591,11 +591,16 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // hostCaller is what the bridges call the host over: the pool, its calls
 // counted and timed when metrics are on.
 func (e *engine) hostCaller(conn *hostproto.Conn) hostproto.Caller {
-	p := e.caller(conn)
-	if e.obs == nil || !e.obs.metrics {
-		return p
+	var c hostproto.Caller = e.caller(conn)
+	if e.obs != nil && e.obs.metrics {
+		c = obsCaller{c, e.obs}
 	}
-	return obsCaller{p, e.obs}
+	if e.callT > 0 {
+		// the call timeout, outermost: a timed-out call is observed with
+		// its deadline's error (calltimeout.go)
+		c = timedCaller{c, e.callT, e.wd}
+	}
+	return c
 }
 
 type obsCaller struct {
@@ -659,7 +664,7 @@ var errorCodes = map[string]bool{
 	"internal": true, "invalid": true, "bad_params": true, "bad_request": true, "not_found": true,
 	"unauthorized": true, "unauthenticated": true, "forbidden": true, "conflict": true,
 	"unknown_method": true, "unknown_component": true, "session_cycle_live": true,
-	"handler_failed": true, "bad_result": true, "unavailable": true, "too_large": true, "cron_failed": true,
+	"handler_failed": true, "bad_result": true, "unavailable": true, "too_large": true, "cron_failed": true, "timeout": true,
 }
 
 func errorCode(err error) string {

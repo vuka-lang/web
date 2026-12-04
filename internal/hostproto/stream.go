@@ -74,6 +74,18 @@ func WithConnNote(ctx context.Context) (context.Context, *ConnNote) {
 	return context.WithValue(ctx, connNoteKey{}, n), n
 }
 
+// AdoptConnNote is child carrying parent's ConnNote — so a wrapper (the
+// call timeout's) that runs a call under a context of its own keeps
+// filling the note the caller above it holds (a stream's) — or a fresh
+// one when parent carries none.
+func AdoptConnNote(parent, child context.Context) (context.Context, *ConnNote) {
+	n, ok := parent.Value(connNoteKey{}).(*ConnNote)
+	if !ok {
+		n = &ConnNote{}
+	}
+	return context.WithValue(child, connNoteKey{}, n), n
+}
+
 func noteConn(ctx context.Context, c *Conn) {
 	if n, ok := ctx.Value(connNoteKey{}).(*ConnNote); ok {
 		n.mu.Lock()
