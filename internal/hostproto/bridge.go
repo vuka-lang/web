@@ -86,6 +86,10 @@ type Caps struct {
 	// Crons ("crons"): the host answers the cron call, which a manifest
 	// declaring crons needs (cron.go).
 	Crons bool
+	// Jobs ("jobs"): the host answers the job call, which a manifest
+	// declaring jobs needs, and may call job_enqueue, job_get, job_cancel,
+	// job_list and job_progress (job.go).
+	Jobs bool
 	// Identity ("identity"): the host answers load_user, its results'
 	// session writes may sign the visitor in and out and report login
 	// attempts, and calls' visitors carry the signed-in user
@@ -175,6 +179,8 @@ func ParseCaps(names []string) Caps {
 			c.Deferred = true
 		case CapCrons:
 			c.Crons = true
+		case CapJobs:
+			c.Jobs = true
 		case CapIdentity:
 			c.Identity = true
 		case CapCache:
@@ -249,6 +255,9 @@ func (c Caps) List() []string {
 	}
 	if c.Crons {
 		out = append(out, CapCrons)
+	}
+	if c.Jobs {
+		out = append(out, CapJobs)
 	}
 	if c.Identity {
 		out = append(out, CapIdentity)
@@ -430,6 +439,10 @@ func Serve(b host.HostBridge) Handler {
 			return lb.Load(ctx, req)
 		case "cron":
 			if r, ok, err := serveCron(ctx, b, params); ok { // cron.go
+				return r, err
+			}
+		case "job":
+			if r, ok, err := serveJob(ctx, b, params); ok { // job.go
 				return r, err
 			}
 		case "choices":
