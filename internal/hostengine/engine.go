@@ -38,9 +38,19 @@ import (
 // Config is what the engine runs with: cmd/vuka-engine's flags.
 type Config struct {
 	HostSock string // the host's unix socket (--host-sock)
-	Manifest string // the manifest's file (--manifest); "" takes ready's
-	Addr     string // where to serve (--addr); "" is ":" + $PORT, else ":8080"
-	Dev      bool   // development (--dev): err frames logged, errors in responses
+	// HostTCP is the host's loopback TCP address (--host-tcp), for a
+	// platform whose host can't listen on a unix socket (Windows):
+	// one of HostSock and HostTCP, never both. On TCP the engine
+	// authenticates every connection it dials with HostToken before
+	// anything else travels (see hello).
+	HostTCP string
+	// HostToken is the run's shared secret ($VUKA_HOST_TOKEN), required
+	// with HostTCP: the host minted it and verifies it before sending
+	// ready, standing in for the socket file's permissions.
+	HostToken string
+	Manifest  string // the manifest's file (--manifest); "" takes ready's
+	Addr      string // where to serve (--addr); "" is ":" + $PORT, else ":8080"
+	Dev       bool   // development (--dev): err frames logged, errors in responses
 	// SecureCookie sets the visitor's session cookie's Secure flag on
 	// every response, not only on HTTPS requests (--secure-cookie): for
 	// TLS ending at a proxy that doesn't say so, as auth.Config has it.
@@ -161,8 +171,14 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	e := &engine{cfg: cfg, logf: lg.Printf, ready: make(chan readyCall), stop: make(chan chan struct{}, 1), kv: newKVCache()}
 	defer e.procs.stopping()
-	if cfg.HostSock == "" {
-		return errors.New("no host socket: --host-sock names the unix socket the host listens on")
+	if cfg.HostSock == "" && cfg.HostTCP == "" {
+		return errors.New("no host transport: --host-sock names the unix socket the host listens on, --host-tcp its loopback TCP address")
+	}
+	if cfg.HostSock != "" && cfg.HostTCP != "" {
+		return errors.New("--host-sock and --host-tcp: one or the other, not both")
+	}
+	if cfg.HostTCP != "" && cfg.HostToken == "" {
+		return errors.New("--host-tcp needs the host's token in $VUKA_HOST_TOKEN")
 	}
 	var file []byte
 	if cfg.Manifest != "" {
@@ -172,7 +188,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		e.procs.file = file
 	}
-	sock, err := dial(ctx, cfg.HostSock, or(cfg.DialTimeout, 10*time.Second))
+	sock, err := connect(ctx, cfg, or(cfg.DialTimeout, 10*time.Second))
 	if err != nil {
 		return err
 	}
@@ -505,23 +521,65 @@ func or(d, def time.Duration) time.Duration {
 	return def
 }
 
-// dial connects to the host's socket, trying again while it isn't there
-// yet (the host may still be setting it up) until timeout.
-func dial(ctx context.Context, path string, timeout time.Duration) (net.Conn, error) {
+// connect dials the host — its unix socket, or its loopback TCP address —
+// trying again while it isn't there yet (the host may still be setting it
+// up) until timeout. A TCP connection is authenticated with hello before
+// it is returned; a unix one travels as it always has.
+func connect(ctx context.Context, cfg Config, timeout time.Duration) (net.Conn, error) {
+	network, addr := "unix", cfg.HostSock
+	if cfg.HostTCP != "" {
+		network, addr = "tcp", cfg.HostTCP
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var d net.Dialer
 	for {
-		c, err := d.DialContext(ctx, "unix", path)
+		c, err := d.DialContext(ctx, network, addr)
 		if err == nil {
+			if network != "tcp" {
+				return c, nil
+			}
+			if err := hello(c, cfg.HostToken, timeout); err != nil {
+				c.Close()
+				return nil, err
+			}
 			return c, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("connecting to the host at %s: %w", path, err)
+			return nil, fmt.Errorf("connecting to the host at %s: %w", addr, err)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// hello authenticates a TCP connection to the host: the engine's first
+// frame is the request hello carrying the run's token, and nothing else
+// is sent until the host's empty reply — the host verifies the token
+// before it reveals anything (ready, the manifest). Its id is 0; the
+// connection's own ids start at 1, so the handshake can't collide with a
+// request sent after it.
+func hello(c net.Conn, token string, timeout time.Duration) error {
+	params, err := json.Marshal(map[string]string{"token": token})
+	if err != nil {
+		return err
+	}
+	c.SetDeadline(time.Now().Add(timeout))
+	defer c.SetDeadline(time.Time{})
+	if err := hostproto.WriteFrame(c, hostproto.Frame{ID: 0, Method: "hello", Params: params}); err != nil {
+		return fmt.Errorf("hello: %w", err)
+	}
+	f, err := hostproto.ReadFrame(c)
+	if err != nil {
+		return fmt.Errorf("hello: no reply from the host (a token it didn't take?): %w", err)
+	}
+	if f.Err != nil {
+		return fmt.Errorf("hello: the host refused the engine: %s", f.Err.Message)
+	}
+	if f.IsRequest() || f.ID != 0 {
+		return errors.New("hello: the host answered with something else")
+	}
+	return nil
 }
 
 // handle answers the host's requests: ready, publish, the cache's calls, stop.
