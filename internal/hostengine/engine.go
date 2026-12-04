@@ -148,6 +148,8 @@ type engine struct {
 	// the manifest, once ready: its crons, which run_cron runs (crons.go)
 	manifest atomic.Pointer[host.Manifest]
 
+	jobs *jobRunner // the manifest's jobs over the store (jobs.go); nil: none
+
 	procs processes // the host's connections beyond the first (processes.go)
 
 	streams atomic.Pointer[streams] // the requests a host streams to or reads (streams.go), once ready
@@ -245,6 +247,7 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	defer cancel()
 	e.procs.stopping() // no more host connections dialed (processes.go)
 	e.obs.close()      // readiness answers down (observe.go)
+	e.jobs.quiesce()   // no more jobs claimed; running ones' progress answers stop (jobs.go)
 	srv.RegisterOnShutdown(func() { stophook.Close(app) })
 	if sts := e.streams.Load(); sts != nil {
 		srv.RegisterOnShutdown(sts.shutdown) // the event streams end (streams.go)
@@ -264,8 +267,9 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 		stophook.Force(app)
 	})
 	err := errors.Join(srv.Shutdown(sctx), app.Stop(sctx))
-	e.reads.close() // the pages are done with the database
-	e.rep.close()   // the other engines drop this one's presence
+	e.jobs.stop(sctx) // the runs in flight end, or go back to pending unspent
+	e.reads.close()   // the pages are done with the database
+	e.rep.close()     // the other engines drop this one's presence
 	e.closeStore()
 	if stopped != nil {
 		// the pages closing unmount their instances: those reach the host
@@ -606,6 +610,8 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return ups.Read(p)
+	case "job_enqueue", "job_get", "job_cancel", "job_list", "job_progress":
+		return e.jobsCall(ctx, method, params) // jobs.go
 	case "run_cron": // crons.go
 		app, m := e.app.Load(), e.manifest.Load()
 		if app == nil || m == nil {
@@ -678,6 +684,9 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		return nil, nil, err
 	}
 	if err := checkCrons(m, caps); err != nil { // crons.go
+		return nil, nil, err
+	}
+	if err := checkJobs(m, caps); err != nil { // jobs.go
 		return nil, nil, err
 	}
 	if c, ok := onChangeComponent(m); ok && !caps.Bind { // bind.go
@@ -828,6 +837,8 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		return nil, nil, err
 	}
 	ln = connListener{ln, &e.conns}
+	e.jobs = newJobRunner(e.store, hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}, m, e.logf)
+	e.jobs.start()
 	e.manifest.Store(m)
 	e.app.Store(app)
 	return &http.Server{Handler: e.inflight.wrap(e.obs.wrap(app.Handler())), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil

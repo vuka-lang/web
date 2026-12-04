@@ -278,6 +278,12 @@ func (e *env) op(op conformance.Op) (stop bool, err error) {
 		return true, nil
 	case "stream", "echo": // refstream.go
 		return true, e.streamed(name, op)
+	case "enqueue": // refjobs.go
+		return false, e.enqueueOp(op)
+	case "cancel_job": // refjobs.go
+		return false, e.cancelJobOp(op)
+	case "permanent": // refjobs.go
+		return true, &host.Error{Code: "job_permanent", Message: str(op["permanent"])}
 	case "read_uploads":
 		v, err2 := e.readUploads(str(op["read_uploads"]))
 		if err2 != nil {
@@ -400,6 +406,10 @@ func (e *env) eval(x any) (any, error) {
 		return e.requestPart(k, str(a)), nil
 	case "arg", "form":
 		return e.args[str(a)], nil
+	case "attempt":
+		return e.p["attempt"], nil
+	case "job_state": // refjobs.go
+		return e.jobState(a)
 	case "field":
 		return e.state[str(a)], nil
 	case "store":
