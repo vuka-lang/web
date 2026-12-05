@@ -26,7 +26,11 @@ type refStream struct {
 func rawPrefixes(rs []conformance.RawHandler) []any {
 	out := make([]any, len(rs))
 	for i, r := range rs {
-		out[i] = map[string]any{"prefix": r.Prefix}
+		m := map[string]any{"prefix": r.Prefix}
+		if r.Limit != nil {
+			m["limit"] = r.Limit
+		}
+		out[i] = m
 	}
 	return out
 }

@@ -33,6 +33,7 @@ type rawRouter struct {
 	mux *http.ServeMux
 	m   *host.Manifest
 	b   host.HostBridge
+	lim *limits
 }
 
 func (rr *rawRouter) Handle(method, pattern string, h http.Handler) {
@@ -47,6 +48,18 @@ func (rr *rawRouter) Param(r *http.Request, name string) string { return r.PathV
 func (rr *rawRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if raw := rr.m.RawFor(r.URL.Path); raw != nil && clean(r.URL.Path) && r.Method != http.MethodConnect && !engineOwn(r.URL.Path) {
 		if _, pat := rr.mux.Handler(r); pat == "" {
+			// the prefix's limit: its own, else a covering API prefix's
+			// budget; the app's rides resolve (ratelimit.go)
+			declared, scope := raw.Limit, "w:"+raw.Prefix
+			if declared == nil {
+				declared, scope = apiLimit(rr.m, r.URL.Path)
+			}
+			if err := rr.lim.request(r.Context(), w, r, scope, declared); err != nil {
+				var we *web.Error
+				errors.As(err, &we)
+				http.Error(w, we.Message, we.Status)
+				return
+			}
 			serveRaw(w, r, raw, rr.b)
 			return
 		}
@@ -68,11 +81,11 @@ func clean(p string) bool {
 }
 
 // rawOptions route m's raw prefixes to b's request_raw call.
-func rawOptions(m *host.Manifest, b host.HostBridge) []web.Option {
+func rawOptions(m *host.Manifest, b host.HostBridge, lim *limits) []web.Option {
 	if len(m.Raw) == 0 {
 		return nil
 	}
-	return []web.Option{web.WithRouter(&rawRouter{mux: http.NewServeMux(), m: m, b: b})}
+	return []web.Option{web.WithRouter(&rawRouter{mux: http.NewServeMux(), m: m, b: b, lim: lim})}
 }
 
 // RawStatus is the status of a host's err frame for a raw request beyond

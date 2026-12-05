@@ -20,7 +20,8 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 
 | flag | meaning |
 |---|---|
-| `--host-sock <path>` | the unix socket the host listens on (required) |
+| `--host-sock <path>` | the unix socket the host listens on (this or `--host-tcp`) |
+| `--host-tcp <addr>` | the loopback TCP address the host listens on (`127.0.0.1:<port>`), for a platform whose host can't listen on a unix socket (Windows). The engine reads the run's token from `$VUKA_HOST_TOKEN` (required with this flag; never on the command line) and sends it as its first frame on every connection — the request `hello`, id 0, `{"token"}` — proceeding only on the host's empty reply. The host verifies it before sending `ready`, standing in for the socket file's permissions |
 | `--manifest <path>` | the component manifest: routes, components (with their template IR), state fields, events, broadcast keys. Without it, `ready`'s params carry it |
 | `--addr <addr>` | where to serve; default the app's `[server] addr` (see [The app's configuration](#the-apps-configuration)), else `:` + `$PORT`, else `:8080`. `127.0.0.1:0` picks a free port, which `ready`'s reply names |
 | `--config <file>` | an override file of the app's configuration, as a Go app's `--config` (`VUKA_CONFIG` too); one dash or two, `--config=file` too |
@@ -37,9 +38,11 @@ vuka-engine --host-sock /run/app/host.sock --manifest app.json --addr 127.0.0.1:
 
 ## Lifecycle
 
-1. The host listens on its socket and spawns the engine.
+1. The host listens on its socket — or, without unix sockets, on
+   `127.0.0.1:0` — and spawns the engine.
 2. The engine connects (retrying for up to 10s while the socket isn't
-   there yet) and waits for `ready` (30s).
+   there yet), authenticates with `hello` when the transport is TCP, and
+   waits for `ready` (30s).
 3. `ready`: the engine decodes the manifest, builds the app — each route a
    GET page rendering its component, served the way a Go page is: first
    render over HTTP, the live socket's joins, events and broadcasts — and

@@ -103,6 +103,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		if p.Auth != "" {
 			r["auth"] = gate(p.Auth)
 		}
+		if p.Limit != nil {
+			r["limit"] = p.Limit
+		}
 		routes = append(routes, r)
 	}
 	m["routes"], m["components"] = routes, components
@@ -179,6 +182,9 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		if ep.Auth != "" {
 			e["auth"] = gate(ep.Auth)
 		}
+		if ep.Limit != nil {
+			e["limit"] = ep.Limit
+		}
 		eps = append(eps, e)
 	}
 	if eps != nil {
@@ -201,6 +207,26 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 			crons = append(crons, map[string]any{"name": c.Name, "spec": c.Spec})
 		}
 		m["crons"] = crons
+	}
+	if len(app.Jobs) > 0 {
+		var jobs []any
+		for _, j := range app.Jobs {
+			jb := map[string]any{"name": j.Name}
+			if j.Queue != "" {
+				jb["queue"] = j.Queue
+			}
+			if j.Retries != 0 {
+				jb["retries"] = j.Retries
+			}
+			if j.Timeout != 0 {
+				jb["timeout"] = j.Timeout
+			}
+			if j.Unique != 0 {
+				jb["unique"] = j.Unique
+			}
+			jobs = append(jobs, jb)
+		}
+		m["jobs"] = jobs
 	}
 	if len(app.Config) > 0 {
 		m["config"] = app.Config
