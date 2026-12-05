@@ -22,6 +22,20 @@ import (
 func Project(path string) {
 	st.Lock()
 	defer st.Unlock()
+	// A new hosted app: the tables the previous one declared at run time
+	// (DeclareTable) go with it. An engine process serves several apps in
+	// its life — an embedded engine rebuilt on a markup save, the
+	// conformance suite's cases — and each declares its own tables; only
+	// one hosted app's configuration is live at a time.
+	for name, s := range st.sections {
+		if !s.runtimeDecl {
+			continue
+		}
+		delete(st.sections, name)
+		for _, l := range s.leaves {
+			delete(st.defaults, l.key)
+		}
+	}
 	st.project, st.hosted, st.loaded = path, true, false
 }
 
@@ -70,7 +84,11 @@ func DeclareTable(name string, fields []Field, defaults map[string]any, from str
 			t, err = nil, fmt.Errorf("%v", r)
 		}
 	}()
-	return &Table{s: register(name, from, def), fields: fields, index: index}, nil
+	s := register(name, from, def)
+	st.Lock()
+	s.runtimeDecl = true
+	st.Unlock()
+	return &Table{s: s, fields: fields, index: index}, nil
 }
 
 // Values is the table, decoded on first use: each field's value by its

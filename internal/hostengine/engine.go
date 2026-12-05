@@ -142,6 +142,11 @@ type engine struct {
 	cfg  Config
 	logf func(format string, args ...any)
 
+	// base is what the bridges call the host over before observability
+	// wraps it (observe.go hostCaller): Run's pool over the socket, or an
+	// Attach's in-process caller.
+	base hostproto.Caller
+
 	ready    chan readyCall
 	stop     chan chan struct{}
 	readied  atomic.Bool
@@ -223,7 +228,8 @@ func Run(ctx context.Context, cfg Config) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	srv, ln, err := e.start(ctx, conn, file, rc.params, rc.caps)
+	e.base = e.caller(conn)
+	srv, ln, err := e.start(ctx, file, rc.params, rc.caps)
 	if err != nil {
 		rc.answer <- readyAnswer{err: err}
 		dctx, done := context.WithTimeout(context.Background(), time.Second)
@@ -312,7 +318,9 @@ func (e *engine) shutdown(srv *http.Server, conn *hostproto.Conn, stopped chan s
 	if stopped != nil {
 		e.procs.flush(rctx) // unmounts sent over the later connections
 		close(stopped)      // stop's reply goes out…
-		conn.Drain(rctx)    // …before the socket closes
+		if conn != nil {
+			conn.Drain(rctx) // …before the socket closes
+		}
 	}
 	e.procs.finish(rctx) // and the later connections' (processes.go)
 	return err
@@ -365,7 +373,10 @@ func (e *engine) draining(timeout time.Duration, conn *hostproto.Conn, stopping 
 			fmt.Fprintf(&b, " [%s]", strings.Join(comps, ", "))
 		}
 	}
-	pending := conn.Pending() + e.procs.pending()
+	pending := e.procs.pending()
+	if conn != nil {
+		pending += conn.Pending()
+	}
 	if stopping && pending > 0 {
 		pending-- // stop's own reply, which goes out next
 	}
@@ -725,11 +736,56 @@ func decodeParams(params json.RawMessage, v any) error {
 	return nil
 }
 
-// start builds the host's app from its manifest and listens on the
-// address: what ready answers. The host's components are bridged to it
-// with the caps it declared: an UpdateBridge only for a host taking
-// update, so that without it a patch mounts afresh.
-func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromReady json.RawMessage, caps hostproto.Caps) (srv *http.Server, ln net.Listener, err error) {
+// start builds the host's app from its manifest (build) and listens on
+// the address: what ready answers.
+func (e *engine) start(ctx context.Context, file, fromReady json.RawMessage, caps hostproto.Caps) (*http.Server, net.Listener, error) {
+	h, m, err := e.build(ctx, file, fromReady, caps)
+	if err != nil {
+		return nil, nil, err
+	}
+	addr := e.cfg.Addr
+	if addr == "" && hosted(m, caps) {
+		if addr, err = configAddr(); err != nil {
+			e.stopBuilt()
+			return nil, nil, err
+		}
+	}
+	if addr == "" {
+		addr = ":8080"
+		if p := os.Getenv("PORT"); p != "" {
+			addr = ":" + p
+		}
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		e.stopBuilt()
+		return nil, nil, err
+	}
+	if err = e.obs.listen(); err != nil {
+		ln.Close()
+		e.stopBuilt()
+		return nil, nil, err
+	}
+	ln = connListener{ln, &e.conns}
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
+}
+
+// stopBuilt undoes build when what follows it fails.
+func (e *engine) stopBuilt() {
+	if app := e.app.Load(); app != nil {
+		app.Stop(context.Background())
+	}
+	e.rep.close()
+	e.reads.close()
+	e.closeStore()
+}
+
+// build is the host's app from its manifest, started and wrapped as the
+// engine serves it, short of listening. The host's components are bridged
+// to it with the caps it declared: an UpdateBridge only for a host taking
+// update, so that without it a patch mounts afresh. The host is called
+// over e.base (hostCaller).
+func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, caps hostproto.Caps) (h http.Handler, mf *host.Manifest, err error) {
 	defer func() {
 		if err != nil {
 			e.reads.close()
@@ -769,17 +825,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if f, ok := uploadField(m); ok && !caps.Uploads {
 		return nil, nil, fmt.Errorf("the manifest's %s is an upload field, and the host didn't declare the %q cap: a host reading its files with read_upload lists it in ready's caps", f, hostproto.CapUploads)
 	}
-	addr := e.cfg.Addr
 	if hosted(m, caps) {
 		// the app's configuration first, as a Go app's Build boots it
 		// before serving; --config-dump prints it and exits here
 		if e.config, err = resolveConfig(m); err != nil {
 			return nil, nil, err
-		}
-		if addr == "" {
-			if addr, err = configAddr(); err != nil {
-				return nil, nil, err
-			}
 		}
 	}
 	// the production settings, a Go app's options (serversettings.go)
@@ -817,7 +867,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		return nil, nil, err
 	}
 	lim := newLimits(e.store, appLimit, e.logf)
-	hp := hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}
+	hp := hostproto.Bridge{C: e.hostCaller(), Caps: caps}
 	var hb host.HostBridge = hp
 	if e.reads != nil {
 		hb = &readsBridge{Bridge: hp, rd: e.reads}
@@ -834,7 +884,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if caps.Session { // visitor.go
 		v := &visitors{store: newVisitsOn(e.store), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
 		if caps.Identity { // identity.go
-			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}); err != nil {
+			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.hostCaller(), Caps: caps}); err != nil {
 				return nil, nil, err
 			}
 			v.ident.useStore(e.store, v.store.users)
@@ -891,30 +941,11 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 		e.rep.close()
 		return nil, nil, err
 	}
-	if addr == "" {
-		addr = ":8080"
-		if p := os.Getenv("PORT"); p != "" {
-			addr = ":" + p
-		}
-	}
-	ln, err = net.Listen("tcp", addr)
-	if err != nil {
-		app.Stop(context.Background())
-		e.rep.close()
-		return nil, nil, err
-	}
-	if err = e.obs.listen(); err != nil {
-		ln.Close()
-		app.Stop(context.Background())
-		e.rep.close()
-		return nil, nil, err
-	}
-	ln = connListener{ln, &e.conns}
-	e.jobs = newJobRunner(e.store, hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}, m, e.logf)
+	e.jobs = newJobRunner(e.store, hostproto.Bridge{C: e.hostCaller(), Caps: caps}, m, e.logf)
 	e.jobs.start()
 	e.manifest.Store(m)
 	e.app.Store(app)
-	return &http.Server{Handler: e.inflight.wrap(e.obs.wrap(app.Handler())), ReadHeaderTimeout: 10 * time.Second, ConnState: e.conns.track}, ln, nil
+	return e.inflight.wrap(e.obs.wrap(app.Handler())), m, nil
 }
 
 // manifest is the host's manifest: the file's when there is one — what
