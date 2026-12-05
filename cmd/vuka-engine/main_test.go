@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -107,6 +108,84 @@ func TestCommandLifecycle(t *testing.T) {
 	}
 }
 
+// The lifecycle over the TCP transport (--host-tcp + $VUKA_HOST_TOKEN):
+// the command dials the loopback listener, authenticates with hello, and
+// serves exactly as over the socket. Runs on every platform, covering
+// what a Windows host does.
+func TestCommandLifecycleTCP(t *testing.T) {
+	manifest := filepath.Join(t.TempDir(), "app.json")
+	if err := os.WriteFile(manifest, []byte(hosttest.AppManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	const token = "handshake-token-handshake-token!"
+
+	cmd := engineCmd(t, "--host-tcp", ln.Addr().String(), "--manifest", manifest, "--addr", "127.0.0.1:0")
+	cmd.Env = append(cmd.Env, "VUKA_HOST_TOKEN="+token)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer cmd.Process.Kill()
+
+	nc, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the hello: the engine's first frame carries the token; the empty
+	// reply is the go-ahead
+	nc.SetDeadline(time.Now().Add(10 * time.Second))
+	hf, err := hostproto.ReadFrame(nc)
+	if err != nil || hf.Method != "hello" {
+		t.Fatalf("the first frame: %+v, %v", hf, err)
+	}
+	var hp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(hf.Params, &hp); err != nil || hp.Token != token {
+		t.Fatalf("hello's token: %q, %v", hp.Token, err)
+	}
+	if err := hostproto.WriteFrame(nc, hostproto.Frame{ID: hf.ID, R: json.RawMessage("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	nc.SetDeadline(time.Time{})
+
+	f := hosttest.NewFake(hosttest.Behaviors())
+	hc := hostproto.New(nc, hostproto.Serve(f))
+	defer hc.Close()
+	var ready struct{ Addr string }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := hc.Call(ctx, "ready", map[string]any{"manifest": nil}, &ready); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	res, err := http.Get("http://" + ready.Addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(body), `<p class="count">0</p>`) {
+		t.Fatalf("GET /: %d %s", res.StatusCode, body)
+	}
+	if err := hc.Call(ctx, "stop", nil, nil); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("the engine exited: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the engine didn't exit")
+	}
+}
+
 // Usage errors exit 2; a host socket nobody listens on exits 1.
 func TestCommandFailures(t *testing.T) {
 	for _, tc := range []struct {
@@ -117,8 +196,11 @@ func TestCommandFailures(t *testing.T) {
 		{[]string{"--nope"}, 2},
 		{[]string{"--host-sock", "x", "extra"}, 2},
 		{[]string{"--host-sock", filepath.Join(t.TempDir(), "missing.sock"), "--manifest", filepath.Join(t.TempDir(), "missing.json")}, 1},
+		{[]string{"--host-sock", "x", "--host-tcp", "127.0.0.1:1"}, 2},
+		{[]string{"--host-tcp", "127.0.0.1:1"}, 2}, // no $VUKA_HOST_TOKEN
 	} {
 		cmd := engineCmd(t, tc.args...)
+		cmd.Env = append(cmd.Env, "VUKA_HOST_TOKEN=") // the no-token case stays one whatever the test's environment holds
 		err := cmd.Run()
 		var ee *exec.ExitError
 		if !errors.As(err, &ee) || ee.ExitCode() != tc.code {

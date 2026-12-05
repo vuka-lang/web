@@ -3,6 +3,8 @@ package store
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -90,6 +92,28 @@ func (s *MemoryStore) put(key string, val []byte, ttl time.Duration) {
 			}
 		}
 	}
+}
+
+func (s *MemoryStore) Incr(_ context.Context, key string, ttl time.Duration) (int64, error) {
+	if err := checkKey(key); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.live(key)
+	if !ok {
+		s.put(key, []byte("1"), ttl)
+		return 1, nil
+	}
+	n, err := strconv.ParseInt(string(e.val), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("store: the key doesn't hold a counter: %q", e.val)
+	}
+	n++
+	e.val = strconv.AppendInt(e.val[:0], n, 10)
+	s.m[key] = e // the value one more, its expiry as it was
+	s.changed(key)
+	return n, nil
 }
 
 func (s *MemoryStore) CompareAndSwap(_ context.Context, key string, old, val []byte, ttl time.Duration) (bool, error) {

@@ -38,9 +38,19 @@ import (
 // Config is what the engine runs with: cmd/vuka-engine's flags.
 type Config struct {
 	HostSock string // the host's unix socket (--host-sock)
-	Manifest string // the manifest's file (--manifest); "" takes ready's
-	Addr     string // where to serve (--addr); "" is ":" + $PORT, else ":8080"
-	Dev      bool   // development (--dev): err frames logged, errors in responses
+	// HostTCP is the host's loopback TCP address (--host-tcp), for a
+	// platform whose host can't listen on a unix socket (Windows):
+	// one of HostSock and HostTCP, never both. On TCP the engine
+	// authenticates every connection it dials with HostToken before
+	// anything else travels (see hello).
+	HostTCP string
+	// HostToken is the run's shared secret ($VUKA_HOST_TOKEN), required
+	// with HostTCP: the host minted it and verifies it before sending
+	// ready, standing in for the socket file's permissions.
+	HostToken string
+	Manifest  string // the manifest's file (--manifest); "" takes ready's
+	Addr      string // where to serve (--addr); "" is ":" + $PORT, else ":8080"
+	Dev       bool   // development (--dev): err frames logged, errors in responses
 	// SecureCookie sets the visitor's session cookie's Secure flag on
 	// every response, not only on HTTPS requests (--secure-cookie): for
 	// TLS ending at a proxy that doesn't say so, as auth.Config has it.
@@ -62,6 +72,11 @@ type Config struct {
 	// a path, an address of their own for metrics, or "off".
 	Health, Metrics string
 
+	// RateLimit is the app's [server.ratelimit] when set here — the
+	// --ratelimit flag, "rate[+burst][/window]" or "off" — else its
+	// configuration's (ratelimit.go).
+	RateLimit string
+
 	// Relay, LiveKey and Replicas are the app's [server] relay, live_key
 	// and replicas (replicas.go) when set here; else its configuration's.
 	Relay    string
@@ -70,6 +85,11 @@ type Config struct {
 	// Store is the app's [server] store (storeconfig.go) when set here
 	// (--store); else its configuration's: memory, redis or db.
 	Store string
+	// CallTimeout is the app's [server] call_timeout (calltimeout.go)
+	// when set here — the flag: a duration, or "off" — else its
+	// configuration's: how long one host call may run before it fails
+	// and the engine probes its process (60s unset; 0/off for none).
+	CallTimeout string
 
 	Log *log.Logger // nil: stderr
 
@@ -150,6 +170,9 @@ type engine struct {
 	streams atomic.Pointer[streams] // the requests a host streams to or reads (streams.go), once ready
 
 	obs *observer // health and metrics (observe.go); nil: neither
+
+	callT time.Duration // the call timeout (calltimeout.go), once ready; 0: none
+	wd    *watchdog     // the stuck-process watchdog; nil with no call timeout
 }
 
 // Run connects to the host, serves its app once it sent ready, and
@@ -163,8 +186,14 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	e := &engine{cfg: cfg, logf: lg.Printf, ready: make(chan readyCall), stop: make(chan chan struct{}, 1), kv: newKVCache()}
 	defer e.procs.stopping()
-	if cfg.HostSock == "" {
-		return errors.New("no host socket: --host-sock names the unix socket the host listens on")
+	if cfg.HostSock == "" && cfg.HostTCP == "" {
+		return errors.New("no host transport: --host-sock names the unix socket the host listens on, --host-tcp its loopback TCP address")
+	}
+	if cfg.HostSock != "" && cfg.HostTCP != "" {
+		return errors.New("--host-sock and --host-tcp: one or the other, not both")
+	}
+	if cfg.HostTCP != "" && cfg.HostToken == "" {
+		return errors.New("--host-tcp needs the host's token in $VUKA_HOST_TOKEN")
 	}
 	var file []byte
 	if cfg.Manifest != "" {
@@ -174,7 +203,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		e.procs.file = file
 	}
-	sock, err := dial(ctx, cfg.HostSock, or(cfg.DialTimeout, 10*time.Second))
+	sock, err := connect(ctx, cfg, or(cfg.DialTimeout, 10*time.Second))
 	if err != nil {
 		return err
 	}
@@ -509,23 +538,65 @@ func or(d, def time.Duration) time.Duration {
 	return def
 }
 
-// dial connects to the host's socket, trying again while it isn't there
-// yet (the host may still be setting it up) until timeout.
-func dial(ctx context.Context, path string, timeout time.Duration) (net.Conn, error) {
+// connect dials the host — its unix socket, or its loopback TCP address —
+// trying again while it isn't there yet (the host may still be setting it
+// up) until timeout. A TCP connection is authenticated with hello before
+// it is returned; a unix one travels as it always has.
+func connect(ctx context.Context, cfg Config, timeout time.Duration) (net.Conn, error) {
+	network, addr := "unix", cfg.HostSock
+	if cfg.HostTCP != "" {
+		network, addr = "tcp", cfg.HostTCP
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var d net.Dialer
 	for {
-		c, err := d.DialContext(ctx, "unix", path)
+		c, err := d.DialContext(ctx, network, addr)
 		if err == nil {
+			if network != "tcp" {
+				return c, nil
+			}
+			if err := hello(c, cfg.HostToken, timeout); err != nil {
+				c.Close()
+				return nil, err
+			}
 			return c, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("connecting to the host at %s: %w", path, err)
+			return nil, fmt.Errorf("connecting to the host at %s: %w", addr, err)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// hello authenticates a TCP connection to the host: the engine's first
+// frame is the request hello carrying the run's token, and nothing else
+// is sent until the host's empty reply — the host verifies the token
+// before it reveals anything (ready, the manifest). Its id is 0; the
+// connection's own ids start at 1, so the handshake can't collide with a
+// request sent after it.
+func hello(c net.Conn, token string, timeout time.Duration) error {
+	params, err := json.Marshal(map[string]string{"token": token})
+	if err != nil {
+		return err
+	}
+	c.SetDeadline(time.Now().Add(timeout))
+	defer c.SetDeadline(time.Time{})
+	if err := hostproto.WriteFrame(c, hostproto.Frame{ID: 0, Method: "hello", Params: params}); err != nil {
+		return fmt.Errorf("hello: %w", err)
+	}
+	f, err := hostproto.ReadFrame(c)
+	if err != nil {
+		return fmt.Errorf("hello: no reply from the host (a token it didn't take?): %w", err)
+	}
+	if f.Err != nil {
+		return fmt.Errorf("hello: the host refused the engine: %s", f.Err.Message)
+	}
+	if f.IsRequest() || f.ID != 0 {
+		return errors.New("hello: the host answered with something else")
+	}
+	return nil
 }
 
 // handle answers the host's requests: ready, publish, the cache's calls, stop.
@@ -733,6 +804,19 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if e.store, err = e.openStore(ctx, m, caps, rs); err != nil {
 		return nil, nil, err
 	}
+	// the call timeout and the stuck-process watchdog (calltimeout.go)
+	if e.callT, err = callTimeout(e.cfg, hosted(m, caps)); err != nil {
+		return nil, nil, err
+	}
+	if e.callT > 0 {
+		e.wd = &watchdog{replaceable: e.procs.replaceable, logf: e.logf}
+	}
+	// the app's rate limits on it (ratelimit.go)
+	appLimit, err := limitSetting(e.cfg, hosted(m, caps))
+	if err != nil {
+		return nil, nil, err
+	}
+	lim := newLimits(e.store, appLimit, e.logf)
 	hp := hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}
 	var hb host.HostBridge = hp
 	if e.reads != nil {
@@ -786,7 +870,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	sts := newStreams(caps.Stream, rawMaxBody(e.cfg, hosted(m, caps)), e.logf) // streams.go
 	e.streams.Store(sts)
 	opts = append(opts, streamsOption(sts))
-	app, ha, err := newApp(m, bridge, opts...)
+	app, ha, err := newApp(m, bridge, lim, opts...)
 	if err != nil {
 		e.rep.close()
 		return nil, nil, err
@@ -890,11 +974,21 @@ func sameJSON(a, b []byte) (bool, error) {
 // A manifest with upload fields has the app's upload route answered by
 // its host.Uploads (uploads.go).
 func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, error) {
-	app, _, err := newApp(m, b, opts...)
+	app, _, err := newApp(m, b, newLimits(store.NewMemory(nil), nil, nil), opts...)
 	return app, err
 }
 
-func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, *host.App, error) {
+func newApp(m *host.Manifest, b host.HostBridge, lim *limits, opts ...web.Option) (*web.App, *host.App, error) {
+	var ha *host.App
+	if lim != nil && hasEventLimits(m) {
+		// a page's live events count against its route's limit (ratelimit.go)
+		b = limitedBridge{b, lim, func(p string) (string, *host.Limit) {
+			if ha == nil {
+				return "", nil
+			}
+			return ha.RouteLimit(p)
+		}}
+	}
 	ha, err := host.NewApp(m, b)
 	if err != nil {
 		return nil, nil, err
@@ -907,7 +1001,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	if m.Islands != nil {
 		base = append(base, islandhook.Dir(m.Islands.Dir, m.PlacedIslands()).(web.Option))
 	}
-	base = append(base, rawOptions(m, b)...) // raw.go
+	base = append(base, rawOptions(m, b, lim)...) // raw.go
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m)...)
 	base = append(base, formsConfig(m)...) // forms.go
@@ -923,6 +1017,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
+			if err := lim.page(ctx, r.Path, r.Limit); err != nil { // ratelimit.go
+				return nil, err
+			}
 			if err := gatePage(ctx, r.Auth); err != nil { // identity.go
 				return nil, err
 			}
@@ -937,7 +1034,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 			return document(m, pageTitle(ctx, m, c, r), tag, head...), nil
 		}, web.RouteName(r.Name)) // routes.go
 	}
-	registerEndpoints(app, m, b)
+	registerEndpoints(app, m, b, lim)
 	registerCrons(app, m, b)
 	if _, ok := uploadField(m); ok {
 		serveUploads(app, ha.Uploads())

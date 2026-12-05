@@ -145,7 +145,7 @@ func (e *engine) fill() {
 			case <-ctx.Done():
 			}
 		}()
-		sock, err := dial(ctx, e.cfg.HostSock, or(e.cfg.DialTimeout, 10*time.Second))
+		sock, err := connect(ctx, e.cfg, or(e.cfg.DialTimeout, 10*time.Second))
 		if err != nil {
 			cancel()
 			if p.stopped() {
@@ -216,6 +216,14 @@ func (e *engine) watch(c *hostproto.Conn) {
 	}
 	e.logf("a host process's connection closed (%v): connecting again", c.Err())
 	p.want()
+}
+
+// replaceable reports whether c is a connection after the first: one the
+// watchdog may close for the host to replace (calltimeout.go).
+func (p *processes) replaceable(c *hostproto.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.extra[c]
 }
 
 func (p *processes) stopped() bool {

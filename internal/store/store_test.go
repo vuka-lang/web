@@ -344,3 +344,68 @@ func TestWatch(t *testing.T) {
 	default:
 	}
 }
+
+func TestIncr(t *testing.T) {
+	each(t, func(t *testing.T, a, b Store) {
+		for want := int64(1); want <= 3; want++ {
+			s := a
+			if want%2 == 0 {
+				s = b // engines of one app count together
+			}
+			n, err := s.Incr(ctx, "hits", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != want {
+				t.Fatalf("count %d, want %d", n, want)
+			}
+		}
+		// a counter whose ttl passed counts from 1 again
+		if _, err := a.Incr(ctx, "gone", 150*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if n, err := b.Incr(ctx, "gone", time.Hour); err != nil || n != 1 {
+			t.Fatalf("after its ttl: %d %v, want 1", n, err)
+		}
+		// later increments leave a counter's ttl as it is
+		if n, err := b.Incr(ctx, "gone", time.Hour); err != nil || n != 2 {
+			t.Fatalf("within its ttl: %d %v, want 2", n, err)
+		}
+	})
+}
+
+func TestIncrRace(t *testing.T) {
+	each(t, func(t *testing.T, a, b Store) {
+		const writers, each = 6, 25
+		var wg sync.WaitGroup
+		var max atomic.Int64
+		for w := range writers {
+			s := a
+			if w%2 == 1 {
+				s = b
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range each {
+					n, err := s.Incr(ctx, "n", time.Hour)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					for {
+						cur := max.Load()
+						if n <= cur || max.CompareAndSwap(cur, n) {
+							break
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if max.Load() != writers*each {
+			t.Fatalf("lost increments: %d, want %d", max.Load(), writers*each)
+		}
+	})
+}
