@@ -62,6 +62,11 @@ type Config struct {
 	// a path, an address of their own for metrics, or "off".
 	Health, Metrics string
 
+	// RateLimit is the app's [server.ratelimit] when set here — the
+	// --ratelimit flag, "rate[+burst][/window]" or "off" — else its
+	// configuration's (ratelimit.go).
+	RateLimit string
+
 	// Relay, LiveKey and Replicas are the app's [server] relay, live_key
 	// and replicas (replicas.go) when set here; else its configuration's.
 	Relay    string
@@ -733,6 +738,12 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	if e.store, err = e.openStore(ctx, m, caps, rs); err != nil {
 		return nil, nil, err
 	}
+	// the app's rate limits on it (ratelimit.go)
+	appLimit, err := limitSetting(e.cfg, hosted(m, caps))
+	if err != nil {
+		return nil, nil, err
+	}
+	lim := newLimits(e.store, appLimit, e.logf)
 	hp := hostproto.Bridge{C: e.hostCaller(conn), Caps: caps}
 	var hb host.HostBridge = hp
 	if e.reads != nil {
@@ -786,7 +797,7 @@ func (e *engine) start(ctx context.Context, conn *hostproto.Conn, file, fromRead
 	sts := newStreams(caps.Stream, rawMaxBody(e.cfg, hosted(m, caps)), e.logf) // streams.go
 	e.streams.Store(sts)
 	opts = append(opts, streamsOption(sts))
-	app, ha, err := newApp(m, bridge, opts...)
+	app, ha, err := newApp(m, bridge, lim, opts...)
 	if err != nil {
 		e.rep.close()
 		return nil, nil, err
@@ -890,11 +901,21 @@ func sameJSON(a, b []byte) (bool, error) {
 // A manifest with upload fields has the app's upload route answered by
 // its host.Uploads (uploads.go).
 func NewApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, error) {
-	app, _, err := newApp(m, b, opts...)
+	app, _, err := newApp(m, b, newLimits(store.NewMemory(nil), nil, nil), opts...)
 	return app, err
 }
 
-func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, *host.App, error) {
+func newApp(m *host.Manifest, b host.HostBridge, lim *limits, opts ...web.Option) (*web.App, *host.App, error) {
+	var ha *host.App
+	if lim != nil && hasEventLimits(m) {
+		// a page's live events count against its route's limit (ratelimit.go)
+		b = limitedBridge{b, lim, func(p string) (string, *host.Limit) {
+			if ha == nil {
+				return "", nil
+			}
+			return ha.RouteLimit(p)
+		}}
+	}
 	ha, err := host.NewApp(m, b)
 	if err != nil {
 		return nil, nil, err
@@ -907,7 +928,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 	if m.Islands != nil {
 		base = append(base, islandhook.Dir(m.Islands.Dir, m.PlacedIslands()).(web.Option))
 	}
-	base = append(base, rawOptions(m, b)...) // raw.go
+	base = append(base, rawOptions(m, b, lim)...) // raw.go
 	base = append(base, web.ContextProcessors(contextProcessors(m, ha, b)...))
 	base = append(base, hostOptions(ha, m)...)
 	base = append(base, formsConfig(m)...) // forms.go
@@ -923,6 +944,9 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 		c := ha.Component(r.Component)
 		site := "host:" + m.Name + "." + c.Name
 		app.Get(muxPattern(r.Path), func(ctx context.Context) (ui.Node, error) {
+			if err := lim.page(ctx, r.Path, r.Limit); err != nil { // ratelimit.go
+				return nil, err
+			}
 			if err := gatePage(ctx, r.Auth); err != nil { // identity.go
 				return nil, err
 			}
@@ -937,7 +961,7 @@ func newApp(m *host.Manifest, b host.HostBridge, opts ...web.Option) (*web.App, 
 			return document(m, pageTitle(ctx, m, c, r), tag, head...), nil
 		}, web.RouteName(r.Name)) // routes.go
 	}
-	registerEndpoints(app, m, b)
+	registerEndpoints(app, m, b, lim)
 	registerCrons(app, m, b)
 	if _, ok := uploadField(m); ok {
 		serveUploads(app, ha.Uploads())

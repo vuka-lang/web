@@ -68,6 +68,9 @@ type visitorCtx struct {
 	ident identState
 	// bearer is the request's bearer sign-in (tokens.go); nil for none
 	bearer *bearerState
+	// limKey and limUID memoize who the session is signed in as, for the
+	// request's rate-limit counter (ratelimit.go); under mu
+	limKey, limUID string
 }
 
 type visitorKey struct{}

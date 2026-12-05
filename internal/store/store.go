@@ -24,6 +24,10 @@
 //     one read-modify-write: it writes only when the key still holds what
 //     the caller read (nil: holds nothing), so concurrent writers on any
 //     number of engines lose cleanly and retry — no lost update.
+//   - Incr is the one atomic counter: one more on every call, counting
+//     from 1 for a key holding nothing, whose ttl is set then and left
+//     alone after — a fixed window ends when it ends. Writers on any
+//     number of engines count together, none lost.
 //   - Acquire, Renew and Release are leases: a key held by one holder until
 //     its ttl passes or the holder releases it. Acquire by the holder
 //     itself renews; Renew and Release by another holder change nothing.
@@ -58,6 +62,14 @@ type Store interface {
 	CompareAndSwap(ctx context.Context, key string, old, val []byte, ttl time.Duration) (bool, error)
 	// Delete removes key's value; nothing when there is none.
 	Delete(ctx context.Context, key string) error
+
+	// Incr adds one to the counter key holds, atomically, and returns the
+	// count: a key holding nothing (or whose value ended) counts from 1,
+	// kept for ttl from then — later increments leave the ttl as it is, so
+	// a counter's window ends when it ends (rate limits, vuka-lang/web#229).
+	// A counter is its own kind of key, read only through Incr: don't
+	// Get, Set or swap it (backends keep the count differently).
+	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
 
 	// Acquire takes the lease key for holder for ttl unless another holder
 	// has it: whether holder has it now (its own lease renewed).

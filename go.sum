@@ -43,8 +43,8 @@ github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/vuka-lang/orm/v2 v2.18.0 h1:mSqqbEFs6yGORSQMdKSeL6wzOGQYYCkcXUVIXPRFb9k=
 github.com/vuka-lang/orm/v2 v2.18.0/go.mod h1:0o9nj3EulmDuJAe4VhjQNE9N6tXEuOXfh6aFJmV7ZEw=
-github.com/vuka-lang/ui/v2 v2.27.1-0.20261204050021-b15c5f08f125 h1:7kwvl0ehtw/04DPCDetx9ksAOAQUUlOMsuhSK6F38wY=
-github.com/vuka-lang/ui/v2 v2.27.1-0.20261204050021-b15c5f08f125/go.mod h1:xK/cITmyeOpbAImT9/71l0zlQMYceKIFl8Xeyitssqc=
+github.com/vuka-lang/ui/v2 v2.27.1-0.20261204050921-9961131c74db h1:f/NErYzqgv8/08PrndexKM0L2FTVrPns2F9FziJxXLs=
+github.com/vuka-lang/ui/v2 v2.27.1-0.20261204050921-9961131c74db/go.mod h1:xK/cITmyeOpbAImT9/71l0zlQMYceKIFl8Xeyitssqc=
 github.com/vuka-lang/vuka/v2 v2.27.0 h1:FgRKVWBK2RMrol9whazAWyogpf1xMfmTwjtd7u5zccM=
 github.com/vuka-lang/vuka/v2 v2.27.0/go.mod h1:rH7t5WrQ8buhdC6tJV7hCjf24XguTCEikr86umiXU+w=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=

@@ -1,8 +1,8 @@
 // Package redisfake is a Redis server in the test's process, speaking the
 // RESP2 commands the host engine's replicas use (internal/redis): PING,
-// AUTH, SELECT, PUBLISH, SUBSCRIBE, SET (NX, EX, PX), GET, DEL, and the
-// transactions of the engine's store — WATCH, UNWATCH, MULTI, EXEC,
-// DISCARD (internal/store). Its tests
+// AUTH, SELECT, PUBLISH, SUBSCRIBE, SET (NX, EX, PX), GET, DEL, INCR,
+// PEXPIRE, and the transactions of the engine's store — WATCH, UNWATCH,
+// MULTI, EXEC, DISCARD (internal/store). Its tests
 // run several engines — goroutines or real processes — against one.
 package redisfake
 
@@ -217,7 +217,7 @@ func (s *Server) serve(c *client) {
 				s.mu.Unlock()
 				c.write("*3\r\n" + bulk("subscribe") + bulk(ch) + ":" + strconv.Itoa(i+1) + "\r\n")
 			}
-		case "SET", "GET", "DEL":
+		case "SET", "GET", "DEL", "INCR", "PEXPIRE":
 			s.mu.Lock()
 			r := s.run(args)
 			s.mu.Unlock()
@@ -254,6 +254,41 @@ func (s *Server) run(args []string) string {
 			}
 		}
 		return ":" + strconv.Itoa(n) + "\r\n"
+	case "INCR":
+		if len(args) != 2 {
+			return "-ERR wrong number of arguments for 'incr' command\r\n"
+		}
+		s.expire(args[1])
+		e := s.keys[args[1]]
+		n := int64(0)
+		if e.val != "" {
+			var err error
+			if n, err = strconv.ParseInt(e.val, 10, 64); err != nil {
+				return "-ERR value is not an integer or out of range\r\n"
+			}
+		}
+		n++
+		e.val = strconv.FormatInt(n, 10)
+		s.keys[args[1]] = e
+		s.vers[args[1]]++
+		return ":" + strconv.FormatInt(n, 10) + "\r\n"
+	case "PEXPIRE":
+		if len(args) != 3 {
+			return "-ERR wrong number of arguments for 'pexpire' command\r\n"
+		}
+		ms, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return "-ERR value is not an integer or out of range\r\n"
+		}
+		s.expire(args[1])
+		e, ok := s.keys[args[1]]
+		if !ok {
+			return ":0\r\n"
+		}
+		e.expires = time.Now().Add(time.Duration(ms) * time.Millisecond)
+		s.keys[args[1]] = e
+		s.vers[args[1]]++
+		return ":1\r\n"
 	}
 	return "-ERR unknown command '" + args[0] + "'\r\n"
 }
