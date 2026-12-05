@@ -588,17 +588,18 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // -- the host's calls ---------------------------------------------------
 
-// hostCaller is what the bridges call the host over: the pool, its calls
-// counted and timed when metrics are on.
-func (e *engine) hostCaller(conn *hostproto.Conn) hostproto.Caller {
-	var c hostproto.Caller = e.caller(conn)
+// hostCaller is what the bridges call the host over: e.base — Run's pool,
+// or an Attach's in-process caller — its calls counted and timed when
+// metrics are on, and bounded by the call timeout when one is set.
+func (e *engine) hostCaller() hostproto.Caller {
+	c := e.base
 	if e.obs != nil && e.obs.metrics {
 		c = obsCaller{c, e.obs}
 	}
 	if e.callT > 0 {
 		// the call timeout, outermost: a timed-out call is observed with
 		// its deadline's error (calltimeout.go)
-		c = timedCaller{c, e.callT, e.wd}
+		c = timedCaller{c, e.callT, e.wd, hostproto.CarriesValues(e.base)}
 	}
 	return c
 }

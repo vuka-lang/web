@@ -106,6 +106,7 @@ func (r RefHost) Start(ctx context.Context, dir, addr string, dev bool) (Running
 	}
 	ln.Close()
 	h.conn = hostproto.New(conn, h.serve)
+	h.eng = h.conn
 	run.conn = h.conn
 	var ready map[string]any
 	if err := h.conn.Call(ctx, "ready", map[string]any{"manifest": manifest, "caps": refCaps}, &ready); err != nil {
@@ -157,6 +158,12 @@ func (r *refRunning) Stop() {
 	}
 }
 
+// engineCaller is the host→engine side the interpreter's operations use:
+// a *hostproto.Conn over the socket, or an in-process engine (inproc.go).
+type engineCaller interface {
+	Call(ctx context.Context, method string, params, result any) error
+}
+
 // refHost answers the engine's calls for one app.
 type refHost struct {
 	app    conformance.App
@@ -164,6 +171,7 @@ type refHost struct {
 	dev    bool
 	tamper func(method string, p map[string]any, res any) any
 	conn   *hostproto.Conn
+	eng    engineCaller
 	config map[string]any
 	out    *output
 

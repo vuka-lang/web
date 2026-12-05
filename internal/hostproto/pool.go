@@ -469,3 +469,13 @@ func (a afterWrite) written()                     { a.then() }
 // then: a connection taking calls only after the reply that readies it
 // is on the wire ahead of them.
 func AfterWrite(v any, then func()) any { return afterWrite{v, then} }
+
+// ReplyWritten runs res's AfterWrite hook, if it carries one: what a
+// transport that hands a result over without writing a frame — the
+// in-process paths — calls once the result has passed to its taker, as a
+// connection calls it once the reply is on the wire.
+func ReplyWritten(res any) {
+	if w, ok := res.(written); ok {
+		w.written()
+	}
+}

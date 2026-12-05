@@ -91,6 +91,9 @@ type section struct {
 	def    reflect.Value
 	leaves []leaf
 	maps   []mapField
+	// runtimeDecl marks a table declared at run time (DeclareTable): a
+	// hosted app's, which the next Project forgets.
+	runtimeDecl bool
 
 	mu   sync.Mutex
 	done bool

@@ -445,7 +445,8 @@ func TestObserveOff(t *testing.T) {
 	conn := hostproto.New(a, nil)
 	defer conn.Close()
 	e := &engine{}
-	if _, ok := e.hostCaller(conn).(*hostproto.Pool); !ok {
+	e.base = e.caller(conn)
+	if _, ok := e.hostCaller().(*hostproto.Pool); !ok {
 		t.Fatal("the host's calls are wrapped with metrics off")
 	}
 }

@@ -89,6 +89,13 @@ type timedCaller struct {
 	hostproto.Caller
 	d  time.Duration // 0: no deadline of its own (a caller's still probes)
 	wd *watchdog
+	// values: the base caller hands the context to the host as Go values
+	// (an in-process Direct caller), so re-rooting the call keeps them —
+	// the embedded contract is that a call's context carries the
+	// request's (or the socket-upgrade's) values. A framed caller carries
+	// none, and the fresh root avoids touching a caller's own context —
+	// one that tracks its reads on one goroutine — from the timer's.
+	values bool
 }
 
 func (t timedCaller) Call(ctx context.Context, method string, params, result any) error {
@@ -99,13 +106,17 @@ func (t timedCaller) Call(ctx context.Context, method string, params, result any
 	// here, on the caller's goroutine — and the caller's ctx methods are
 	// only ever called from this goroutine, as the call did before.
 	parentDone := ctx.Done()
+	root := context.Background()
+	if t.values {
+		root = context.WithoutCancel(ctx) // the values, not the lifetime
+	}
 	var cctx context.Context
 	var cancel context.CancelFunc
 	timed := t.d > 0 && method != "job" // a job's own timeout bounds it
 	if timed {
-		cctx, cancel = context.WithTimeout(context.Background(), t.d)
+		cctx, cancel = context.WithTimeout(root, t.d)
 	} else {
-		cctx, cancel = context.WithCancel(context.Background())
+		cctx, cancel = context.WithCancel(root)
 	}
 	defer cancel()
 	if parentDone != nil {

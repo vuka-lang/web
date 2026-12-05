@@ -122,12 +122,12 @@ func (h *refHost) pump(req string, st *refStream) {
 	send := func(data []byte, end bool) bool {
 		c := host.BodyChunk{Req: req, Seq: seq, Data: base64.StdEncoding.EncodeToString(data), End: end}
 		seq++
-		return h.conn.Call(ctx, "body_chunk", c, nil) == nil
+		return h.eng.Call(ctx, "body_chunk", c, nil) == nil
 	}
 	if st.echo {
 		for {
 			var r host.ReadBodyResult
-			if err := h.conn.Call(ctx, "read_body", host.ReadBodyRequest{Req: req}, &r); err != nil {
+			if err := h.eng.Call(ctx, "read_body", host.ReadBodyRequest{Req: req}, &r); err != nil {
 				send(nil, true)
 				return
 			}
