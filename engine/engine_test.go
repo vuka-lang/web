@@ -107,3 +107,38 @@ func TestServeAndClose(t *testing.T) {
 		}
 	}
 }
+
+// ctxHost proves the in-process contract: a request's context values
+// reach the host's calls — through the call-timeout wrapper too.
+type ctxHost struct{ echoHost }
+
+type tenantKey struct{}
+
+func (ctxHost) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
+	v, _ := ctx.Value(tenantKey{}).(string)
+	return host.MountResult{State: map[string]any{"msg": "tenant=" + v}}, nil
+}
+
+func TestDirectCallsCarryContextValues(t *testing.T) {
+	e, err := engine.New(context.Background(), engine.Config{
+		Manifest: manifest(t), Host: ctxHost{}, Log: log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close(context.Background())
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.Handler().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tenantKey{}, "acme")))
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(body), "tenant=acme") {
+		t.Fatalf("the middleware's value doesn't reach Mount:\n%s", body)
+	}
+}
