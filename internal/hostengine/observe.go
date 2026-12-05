@@ -599,7 +599,7 @@ func (e *engine) hostCaller() hostproto.Caller {
 	if e.callT > 0 {
 		// the call timeout, outermost: a timed-out call is observed with
 		// its deadline's error (calltimeout.go)
-		c = timedCaller{c, e.callT, e.wd}
+		c = timedCaller{c, e.callT, e.wd, hostproto.CarriesValues(e.base)}
 	}
 	return c
 }

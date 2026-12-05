@@ -98,3 +98,12 @@ func (d direct) state(result any) func(host.StateResult, error) error {
 func (d direct) NotifyAsync(method string, params any) {
 	go d.Call(context.Background(), method, params, nil)
 }
+
+// CarriesValues reports whether a Caller hands the call's context to the
+// host as Go values — a Direct caller — so wrappers must keep the
+// context's values when they re-root it. A framed caller carries none
+// (a frame is JSON), so a wrapper may re-root freely.
+func CarriesValues(c Caller) bool {
+	_, ok := c.(direct)
+	return ok
+}
