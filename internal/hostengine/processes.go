@@ -218,6 +218,14 @@ func (e *engine) watch(c *hostproto.Conn) {
 	p.want()
 }
 
+// replaceable reports whether c is a connection after the first: one the
+// watchdog may close for the host to replace (calltimeout.go).
+func (p *processes) replaceable(c *hostproto.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.extra[c]
+}
+
 func (p *processes) stopped() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -22,6 +22,7 @@ var settingsSection = map[string]any{
 		"trusted_proxies": "[]string", "compression": "any", "max_body": "int",
 		"headers.enabled": "bool", "headers.content_type_options": "string", "headers.referrer_policy": "string",
 		"headers.frame_options": "string", "headers.csp": "string", "headers.hsts": "duration", "headers.hsts_subdomains": "bool",
+		"call_timeout": "duration",
 	},
 	"from": "the vuka SDK",
 }
@@ -140,6 +141,8 @@ func TestServerSettingsErrors(t *testing.T) {
 			`server.headers.frame_options (FILE:2): X-Frame-Options is DENY or SAMEORIGIN`},
 		{"hsts", "[server.headers]\nhsts = \"a year\"\n", nil, `server.headers.hsts: not a duration`},
 		{"unknown key", "[server]\nmax_bdy = 10\n", nil, `unknown key max_bdy in [server]: did you mean max_body?`},
+		{"call_timeout negative", "[server]\ncall_timeout = \"-5s\"\n", nil, `server.call_timeout (FILE:2): a duration, or 0 for none`},
+		{"call_timeout not a duration", "", []string{"SERVER_CALL_TIMEOUT=soon"}, `SERVER_CALL_TIMEOUT (server.call_timeout): not a duration`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := startConfigEngine(t, tc.toml, []any{settingsSection}, nil, append(tc.env, "PORT=")...)

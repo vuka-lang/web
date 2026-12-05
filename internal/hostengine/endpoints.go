@@ -54,6 +54,7 @@ var EndpointStatus = map[string]int{
 	"conflict":        http.StatusConflict,
 	"invalid":         http.StatusUnprocessableEntity,
 	"unknown_method":  http.StatusNotImplemented,
+	"timeout":         http.StatusGatewayTimeout,
 }
 
 // registerEndpoints adds m's endpoints to app, answered by b's request
