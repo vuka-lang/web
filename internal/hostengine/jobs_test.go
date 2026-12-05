@@ -320,6 +320,19 @@ func TestEngineJobsCancelRunning(t *testing.T) {
 	id := res["id"].(string)
 	jh.next(t) // it is running, reporting progress
 	waitState(t, pc, id, "running")
+	// progress on the record before the cancel, so the cancelled record
+	// keeps it — the first job_progress races job_cancel otherwise
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		job := jobCall(t, pc, "job_get", map[string]any{"id": id})["job"].(map[string]any)
+		if job["progress"] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no progress reported: %v", job)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if r := jobCall(t, pc, "job_cancel", map[string]any{"id": id}); r["cancelled"] != true {
 		t.Fatalf("job_cancel: %v", r)
 	}
