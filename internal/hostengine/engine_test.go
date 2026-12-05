@@ -30,8 +30,10 @@ import (
 // item page) behind host protocol v0, and records what the engine asked.
 type testHost struct {
 	*hosttest.Fake
-	sock string
-	conn chan *hostproto.Conn
+	sock  string
+	tcp   string // set instead of sock by newTCPTestHost (transport_test.go)
+	token string // the TCP transport's per-run token
+	conn  chan *hostproto.Conn
 }
 
 func newTestHost(t *testing.T) *testHost {
@@ -82,7 +84,14 @@ func startEngine(t *testing.T, h *testHost, cfg Config, readyManifest json.RawMe
 // ready's result too.
 func startEngineReady(t *testing.T, h *testHost, cfg Config, params map[string]any) (string, *hostproto.Conn, chan error, readyResult) {
 	t.Helper()
-	cfg.HostSock = h.sock
+	if h.tcp != "" {
+		cfg.HostTCP = h.tcp
+		if cfg.HostToken == "" {
+			cfg.HostToken = h.token
+		}
+	} else {
+		cfg.HostSock = h.sock
+	}
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:0"
 	}

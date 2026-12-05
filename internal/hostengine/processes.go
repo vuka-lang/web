@@ -145,7 +145,7 @@ func (e *engine) fill() {
 			case <-ctx.Done():
 			}
 		}()
-		sock, err := dial(ctx, e.cfg.HostSock, or(e.cfg.DialTimeout, 10*time.Second))
+		sock, err := connect(ctx, e.cfg, or(e.cfg.DialTimeout, 10*time.Second))
 		if err != nil {
 			cancel()
 			if p.stopped() {

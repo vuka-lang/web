@@ -1,6 +1,7 @@
 // Command vuka-engine serves a host process's live pages: the engine of
 // vuka-lang/vuka docs/design/host-engine.md. A host SDK (Python first)
-// starts it with its unix socket and its component manifest; the engine
+// starts it with its unix socket (or, on Windows, its loopback TCP
+// address and a per-run token) and its component manifest; the engine
 // connects, waits for the host's ready, serves the manifest's routes on
 // --addr, calls the host for mount, events, topic messages and unmount,
 // and exits when the host sends stop or closes the socket.
@@ -31,7 +32,8 @@ func main() {
 func run(args []string) int {
 	fs := flag.NewFlagSet("vuka-engine", flag.ContinueOnError)
 	var cfg hostengine.Config
-	fs.StringVar(&cfg.HostSock, "host-sock", "", "the `path` of the unix socket the host listens on (required)")
+	fs.StringVar(&cfg.HostSock, "host-sock", "", "the `path` of the unix socket the host listens on (this or --host-tcp)")
+	fs.StringVar(&cfg.HostTCP, "host-tcp", "", "the loopback TCP `address` the host listens on, where its platform has no unix sockets (Windows); the engine authenticates with $VUKA_HOST_TOKEN")
 	fs.StringVar(&cfg.Manifest, "manifest", "", "the `path` of the host's component manifest; without it, ready's params carry it")
 	fs.StringVar(&cfg.Addr, "addr", "", "the `address` to serve on (default \":\" + $PORT, else \":8080\")")
 	fs.BoolVar(&cfg.Dev, "dev", false, "development: internal errors in responses, the host's err frames logged")
@@ -60,10 +62,22 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "vuka-engine: unexpected arguments %q\n", fs.Args())
 		return 2
 	}
-	if cfg.HostSock == "" {
-		fmt.Fprintln(os.Stderr, "vuka-engine: --host-sock is required")
+	if cfg.HostSock == "" && cfg.HostTCP == "" {
+		fmt.Fprintln(os.Stderr, "vuka-engine: --host-sock or --host-tcp is required")
 		fs.Usage()
 		return 2
+	}
+	if cfg.HostSock != "" && cfg.HostTCP != "" {
+		fmt.Fprintln(os.Stderr, "vuka-engine: --host-sock and --host-tcp: one or the other, not both")
+		return 2
+	}
+	if cfg.HostTCP != "" {
+		cfg.HostToken = os.Getenv("VUKA_HOST_TOKEN")
+		os.Unsetenv("VUKA_HOST_TOKEN") // the run's secret: read once, kept out of anything that prints the environment
+		if cfg.HostToken == "" {
+			fmt.Fprintln(os.Stderr, "vuka-engine: --host-tcp needs the host's token in $VUKA_HOST_TOKEN")
+			return 2
+		}
 	}
 	if cfg.Dev {
 		os.Setenv("VUKA_DEV", "1") // the web app's development behaviours
