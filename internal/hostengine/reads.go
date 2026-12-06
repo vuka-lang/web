@@ -42,11 +42,12 @@ import (
 // page lists its rows a page at a time, LIMIT :n).
 const MaxReadRows = 10000
 
-// reads is the app's database and its components' reads.
+// reads is the app's database and its components' reads and writes.
 type reads struct {
 	db      *sql.DB
-	dialect string // sqlite, postgres, mysql
-	where   string // the database's URL, its password hidden
+	wdb     *sql.DB // the writes' pool (writes.go): db, or SQLite's one writer; nil without writes
+	dialect string  // sqlite, postgres, mysql
+	where   string  // the database's URL, its password hidden
 	comps   map[string]*readComp
 }
 
@@ -54,6 +55,7 @@ type readComp struct {
 	c      *host.Component
 	reads  []*preparedRead
 	byName map[string]*preparedRead
+	writes map[string]*preparedWrite // by event name (writes.go)
 }
 
 type preparedRead struct {
@@ -66,7 +68,7 @@ type preparedRead struct {
 // openReads opens the database m's reads run against, from the resolved
 // configuration's [db], and prepares every read; nil when m declares none.
 func openReads(ctx context.Context, m *host.Manifest, cfg map[string]any) (*reads, error) {
-	if !m.HasReads() {
+	if !m.HasReads() && !m.HasWrites() {
 		return nil, nil
 	}
 	sec, _ := cfg[host.DBSection].(map[string]any)
@@ -97,8 +99,24 @@ func openReads(ctx context.Context, m *host.Manifest, cfg map[string]any) (*read
 	}
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	rd := &reads{db: db, dialect: u.dialect, where: u.redacted, comps: map[string]*readComp{}}
+	if m.HasWrites() {
+		if u.dialect == "sqlite" {
+			// the reads' pool is query-only; writes get SQLite's one
+			// writer, as the store does: SQLite serialises writes anyway,
+			// and the busy timeout waits out another process's
+			wdb, err := sql.Open("sqlite", u.path+fmt.Sprintf("?_pragma=busy_timeout(%d)", busy.Milliseconds()))
+			if err != nil {
+				db.Close()
+				return nil, fmt.Errorf("writes: [db] url %s: %v", u.redacted, err)
+			}
+			wdb.SetMaxOpenConns(1)
+			rd.wdb = wdb
+		} else {
+			rd.wdb = db
+		}
+	}
 	if err := rd.prepare(ctx, m); err != nil {
-		db.Close()
+		rd.close()
 		return nil, err
 	}
 	return rd, nil
@@ -114,7 +132,7 @@ func (rd *reads) prepare(ctx context.Context, m *host.Manifest) error {
 	}
 	var errs []error
 	for _, c := range m.Components {
-		if len(c.Reads) == 0 {
+		if len(c.Reads) == 0 && len(c.Writes) == 0 {
 			continue
 		}
 		rc := &readComp{c: c, byName: map[string]*preparedRead{}}
@@ -143,6 +161,7 @@ func (rd *reads) prepare(ctx context.Context, m *host.Manifest) error {
 			rc.reads = append(rc.reads, pr)
 			rc.byName[r.Name] = pr
 		}
+		rd.prepareWrites(pctx, rc, &errs) // writes.go
 		rd.comps[c.Name] = rc
 	}
 	return errors.Join(errs...)
@@ -178,6 +197,9 @@ func readAt(c *host.Component, r *host.Read) string {
 
 func (rd *reads) close() {
 	if rd != nil {
+		if rd.wdb != nil && rd.wdb != rd.db {
+			rd.wdb.Close()
+		}
 		rd.db.Close()
 	}
 }
@@ -211,11 +233,11 @@ func formatSQL(parts []host.SQLPart, dialect string) (string, []string) {
 // visitor's — in one read-only transaction, and returns st with what they
 // read.
 func (rd *reads) run(ctx context.Context, rc *readComp, list []*preparedRead, st map[string]any, v *host.Visitor) (map[string]any, error) {
-	out := maps.Clone(st)
-	if out == nil {
-		out = map[string]any{}
-	}
 	if len(list) == 0 {
+		out := maps.Clone(st)
+		if out == nil {
+			out = map[string]any{}
+		}
 		return out, nil
 	}
 	tx, err := rd.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -223,6 +245,16 @@ func (rd *reads) run(ctx context.Context, rc *readComp, list []*preparedRead, st
 		return nil, fmt.Errorf("reads of %s: %w", rc.c.Name, err)
 	}
 	defer tx.Rollback()
+	return rd.runIn(ctx, tx, rc, list, st, v)
+}
+
+// runIn is run within tx: a read-only transaction of its own, or a
+// write's (writes.go), whose rereads see what it wrote.
+func (rd *reads) runIn(ctx context.Context, tx *sql.Tx, rc *readComp, list []*preparedRead, st map[string]any, v *host.Visitor) (map[string]any, error) {
+	out := maps.Clone(st)
+	if out == nil {
+		out = map[string]any{}
+	}
 	for _, pr := range list {
 		args := make([]any, len(pr.args))
 		for i, name := range pr.args {
@@ -538,6 +570,16 @@ func (b *readsBridge) Update(ctx context.Context, req host.UpdateRequest) (host.
 }
 
 func (b *readsBridge) Event(ctx context.Context, req host.EventRequest) (host.StateResult, error) {
+	// a declared write takes its event in the host's place (writes.go)
+	if rc := b.rd.comps[req.Component]; rc != nil {
+		if pw := rc.writes[req.Event]; pw != nil {
+			st, err := b.rd.write(ctx, rc, pw, req)
+			if err != nil {
+				return host.StateResult{}, err
+			}
+			return host.StateResult{State: st}, nil
+		}
+	}
 	res, err := b.Bridge.Event(ctx, req)
 	return b.reread(ctx, req.Component, res, err, req.State, req.Visitor)
 }
