@@ -75,6 +75,12 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		return nil, err
 	}
 	m := map[string]any{"v": 0, "name": app.Name}
+	if app.DB != nil {
+		if err := seedDB(dir, app.DB.Seed); err != nil {
+			return nil, err
+		}
+		m["db"] = map[string]any{"dir": dir}
+	}
 	var routes, components []any
 	for i := range app.Pages {
 		p := &app.Pages[i]
@@ -228,8 +234,13 @@ func buildManifest(app *conformance.App, dir string) (map[string]any, error) {
 		}
 		m["jobs"] = jobs
 	}
-	if len(app.Config) > 0 {
-		m["config"] = app.Config
+	cfg := app.Config
+	if app.DB != nil {
+		cfg = append(append([]conformance.ConfigSection{}, cfg...), conformance.ConfigSection{
+			Section: "db", Fields: map[string]string{"url": "string"}, Defaults: map[string]any{"url": "sqlite:///app.db"}})
+	}
+	if len(cfg) > 0 {
+		m["config"] = cfg
 	}
 	if _, ok := app.Files["vuka.toml"]; ok {
 		m["config_file"] = filepath.Join(dir, "vuka.toml")
@@ -312,6 +323,45 @@ func componentOf(p *conformance.Page, ir json.RawMessage) (map[string]any, error
 		events = append(events, e.Name)
 	}
 	c := map[string]any{"name": p.Name, "ir": ir, "state": state, "events": events}
+	var reads []any
+	for _, f := range p.Fields {
+		if f.Query == nil {
+			continue
+		}
+		params, err := sqlParams(f.Query.SQL, false, f.Query.Params)
+		if err != nil {
+			return nil, fmt.Errorf("page %s: field %s: %v", p.Name, f.Name, err)
+		}
+		rd := map[string]any{"name": f.Name, "sql": f.Query.SQL, "into": f.Name, "where": pageFile(p)}
+		if f.Query.One {
+			rd["one"] = true
+		}
+		if params != nil {
+			rd["params"] = params
+		}
+		reads = append(reads, rd)
+	}
+	if reads != nil {
+		c["reads"] = reads
+	}
+	var writes []any
+	for _, w := range p.Writes {
+		params, err := sqlParams(w.SQL, true, w.Params)
+		if err != nil {
+			return nil, fmt.Errorf("page %s: write %s: %v", p.Name, w.Name, err)
+		}
+		wd := map[string]any{"name": w.Name, "sql": w.SQL, "where": pageFile(p)}
+		if params != nil {
+			wd["params"] = params
+		}
+		if len(w.Reread) > 0 {
+			wd["reread"] = w.Reread
+		}
+		writes = append(writes, wd)
+	}
+	if writes != nil {
+		c["writes"] = writes
+	}
 	if p.Key != nil {
 		c["key"] = map[string]any{"const": *p.Key}
 	}
