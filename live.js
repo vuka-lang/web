@@ -458,7 +458,7 @@
   // head takes a page's title, and the elements of its head the document
   // lacks (a stylesheet, a script — run once added — a meta tag).
   function head(doc) {
-    if (doc.querySelector("title") && (inID || doc.title !== document.title)) setTitle(doc.title);
+    if (doc.querySelector("title") && (inID ? nav : doc.title !== document.title)) setTitle(doc.title); // in an element, the document's own title stays but for a navigation
     const have = new Set(Array.from(document.head.children, (e) => e.outerHTML));
     for (const e of Array.from(doc.head.children)) {
       if (e.tagName === "TITLE" || have.has(e.outerHTML)) continue;
