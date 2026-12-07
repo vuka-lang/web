@@ -36,12 +36,12 @@
   // the app's own X-CSRF-Token keeps it.
   function frameworkCSRF(h) {
     if (Object.keys(h).some((k) => k.toLowerCase() === "x-csrf-token")) return h;
-    const c = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
+    const c = typeof document.cookie === "string" && document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
     if (c) {
       try { h["X-XSRF-TOKEN"] = decodeURIComponent(c[1]); return h; } catch (_) {}
     }
-    const m = document.querySelector('meta[name="csrf-token"]');
-    const t = m && m.content || script.dataset.vkCsrf;
+    const m = document.querySelector && document.querySelector('meta[name="csrf-token"]');
+    const t = m && m.content || script.dataset && script.dataset.vkCsrf;
     if (t) h["X-CSRF-TOKEN"] = t;
     return h;
   }
