@@ -19,6 +19,7 @@
   let toolbar = script.dataset.vkToolbar; // development: the page's toolbar record, which the socket's messages join
   const build = script.dataset.vkBuildId || ""; // the build that rendered the page: a navigation over HTTP names it
   const root = script.dataset.vkRoot || "-"; // the page's root layout: a page under another is another document
+  const httpEvents = script.dataset.vkEvents === "http"; // events go as POSTs on the page's URL (LiveEvents); the stream carries what comes down
   const dev = script.hasAttribute("data-vk-dev"); // rendered in development: say why a navigation loads in full
   const nobubble = new Set(["focus", "blur", "mouseenter", "mouseleave", "load", "error", "scroll", "viewporttop", "viewportbottom"]);
   const listening = new Set();
@@ -53,7 +54,7 @@
     clearTimeout(timer);
     state("connecting");
     const q = encodeURIComponent(token) + (toolbar ? "&tb=" + toolbar : "");
-    const viaStream = streamNext();
+    const viaStream = httpEvents && canStream || streamNext();
     let opened = false, slow = 0;
     const sock = ws = viaStream ? openStream(q) : new WebSocket(url + q);
     // a socket a proxy holds without answering counts as failed after 5s,
@@ -183,6 +184,32 @@
   // fails (409: the server no longer has the connection), closes as a lost
   // socket does (1006). Messages are POSTed one at a time, in order, which
   // keeps them in order on the server.
+  // eventOf is the event message a stream's POST carries, null for any other
+  // (a join, a navigation): only events ride the page's own route.
+  function eventOf(body) {
+    try {
+      const m = JSON.parse(body);
+      return m && m.type === "event" ? m : null;
+    } catch (_) { return null; }
+  }
+  let eventsViaRuntime = false;
+
+  // httpError tells the page its event's request was refused (401, 403, 419,
+  // 429, a server error): the page's error path, as a patch error would,
+  // and vk:http-error for the app to act on — to sign in again, say.
+  function httpError(m, status, text) {
+    let message = "";
+    try { message = (JSON.parse(text) || {}).message || ""; } catch (_) {}
+    message = message || {
+      401: "Sign in to continue.",
+      403: "You aren't allowed to do that.",
+      419: "This page has expired: reload it and try again.",
+      429: "Too many requests: wait a moment and try again.",
+    }[status] || "The server answered " + status + ".";
+    emit("vk:http-error", { status, message, ref: m.ref });
+    incoming({ type: "error", ref: m.ref, error: message });
+  }
+
   function openStream(q) {
     const t = { onopen: null, onmessage: null, onclose: null };
     const es = new EventSource(httpLive + "?transport=sse&t=" + q);
@@ -195,14 +222,24 @@
       queue.length = 0;
       if (t.onclose) t.onclose({ code, reason: reason || "" });
     };
+    const sent = () => { sending = false; queue.shift(); pump(); };
     const pump = () => {
       if (sending || done || !queue.length) return;
       sending = true;
-      fetch(httpLive + "?c=" + encodeURIComponent(id), { method: "POST", body: queue[0], headers: frameworkCSRF({ "Content-Type": "text/plain;charset=UTF-8" }), credentials: "same-origin", cache: "no-store" }).then((r) => {
+      const body = queue[0], ev = httpEvents && !eventsViaRuntime && eventOf(body);
+      const headers = { "Content-Type": "text/plain;charset=UTF-8" };
+      if (ev) { headers["Vk-Event"] = id; headers["Accept"] = "application/json"; headers["X-Requested-With"] = "XMLHttpRequest"; }
+      fetch(ev ? location.pathname + location.search : httpLive + "?c=" + encodeURIComponent(id), { method: "POST", body, headers: frameworkCSRF(headers), credentials: "same-origin", cache: "no-store" }).then((r) => {
+        if (r.status === 204) return sent();
+        if (ev && (r.status === 404 || r.status === 405)) { // the page's route takes no POST: the runtime's own route does
+          eventsViaRuntime = true;
+          console.warn("vuka: " + location.pathname + " takes no POST, so its events skip the route's middleware: register the page for POST too");
+          sending = false;
+          return pump();
+        }
+        if (ev && r.status !== 409) return r.text().then((txt) => { httpError(ev, r.status, txt); sent(); });
         sending = false;
-        if (r.status !== 204) return end(1006, "");
-        queue.shift();
-        pump();
+        end(1006, "");
       }, () => { sending = false; end(1006, ""); });
     };
     es.addEventListener("ready", (e) => { id = JSON.parse(e.data).id; if (t.onopen) t.onopen(); });

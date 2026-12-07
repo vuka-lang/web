@@ -592,14 +592,14 @@ func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request
 	go func() {
 		defer cancel()
 		for {
-			_, data, err := ws.Read(ctx)
+			data, req, err := readMsg(ctx, ws)
 			if err != nil {
 				c.noteDrop(err)
 				return
 			}
 			leaves := c.leaveEarly(data)
 			select {
-			case msgs <- clientMsg{data, leaves}:
+			case msgs <- clientMsg{data, leaves, req}:
 			case <-ctx.Done():
 				return
 			}
@@ -641,9 +641,18 @@ func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request
 			if c.ending.Load() {
 				c.noteClose(closeReload, "live: the page must load again", "CloseLive closed the page")
 				c.closeConn(closeReload, "live: the page must load again")
+				msg.req.refuse(http.StatusConflict)
 				return
 			}
-			if !c.handle(ctx, msg.data) || c.out.isDead() {
+			if msg.req != nil && !c.beginEvent(msg.req) {
+				c.noteClose(closeReload, "live: the page must load again", "an event's request is another visitor's than the page's join")
+				c.closeConn(closeReload, "live: the page must load again")
+				msg.req.refuse(http.StatusConflict)
+				return
+			}
+			ok := c.handle(ctx, msg.data)
+			c.endEvent(msg.req)
+			if !ok || c.out.isDead() {
 				return
 			}
 			if c.s != nil {
@@ -1780,4 +1789,47 @@ func (r *recorder) Write(b []byte) (int, error) {
 func (a *App) serveLiveJS(w http.ResponseWriter, r *http.Request) {
 	js, tag := a.runtime()
 	serveTagged(w, r, "text/javascript; charset=utf-8", tag, js)
+}
+
+// readMsg reads the transport's next message with the request that carried
+// it, when it came in one.
+func readMsg(ctx context.Context, ws liveTransport) ([]byte, *eventReq, error) {
+	if r, ok := ws.(interface {
+		readMsg(context.Context) ([]byte, *eventReq, error)
+	}); ok {
+		return r.readMsg(ctx)
+	}
+	_, data, err := ws.Read(ctx)
+	return data, nil, err
+}
+
+// refuse answers q's POST with status (a nil q: nothing waits).
+func (q *eventReq) refuse(status int) {
+	if q != nil {
+		q.finish(status)
+	}
+}
+
+// beginEvent puts the event request's context ahead of the page's own for
+// the handler about to run, unless the request is another visitor's than the
+// join's (the session changed: a sign-out, a sign-in in another tab).
+func (c *conn) beginEvent(q *eventReq) bool {
+	l := c.leave.Load()
+	if l == nil {
+		return true // not joined: the message is refused as it is
+	}
+	if c.app.liveWho(q.ctx) != c.app.liveWho(l.Context) {
+		return false
+	}
+	l.setOver(q.ctx)
+	return true
+}
+
+// endEvent ends beginEvent's and tells the POST its event ran.
+func (c *conn) endEvent(q *eventReq) {
+	if q == nil {
+		return
+	}
+	c.leave.Load().setOver(nil)
+	q.finish(http.StatusNoContent)
 }

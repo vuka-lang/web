@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 )
 
 // liveQueue is how many client messages a connection's reader holds while
@@ -14,6 +15,7 @@ const liveQueue = 64
 type clientMsg struct {
 	data   []byte
 	leaves bool
+	req    *eventReq // the HTTP request that carried it (LiveEvents), nil from a socket or a plain stream POST
 }
 
 // leaveCtx is a page's context whose renders a navigate leaving the page
@@ -27,6 +29,33 @@ type leaveCtx struct {
 	done chan struct{}
 	shut bool // done is closed
 	gone bool // the parent ended
+
+	// over is the context of the request an event arrived in (LiveEvents):
+	// while it runs, the values it carries — the framework's session and
+	// scope, the visitor, the sign-in — answer ahead of the join's.
+	over atomic.Pointer[context.Context]
+}
+
+func (l *leaveCtx) Value(key any) any {
+	if o := l.over.Load(); o != nil {
+		if v := (*o).Value(key); v != nil {
+			return v
+		}
+	}
+	return l.Context.Value(key)
+}
+
+// setOver makes ctx (nil: none) the context whose values answer ahead of
+// the page's own.
+func (l *leaveCtx) setOver(ctx context.Context) {
+	if l == nil {
+		return
+	}
+	if ctx == nil {
+		l.over.Store(nil)
+		return
+	}
+	l.over.Store(&ctx)
 }
 
 func newLeaveCtx(parent context.Context) *leaveCtx {
