@@ -62,7 +62,7 @@ func inElementHost(app *App) http.Handler {
 			script = strings.Replace(script, "<script ", `<script data-vk-in="page" data-vk-title="%s · Host" data-vk-app="Vuka" `, 1)
 			body = strings.Replace(body, runtimeS.FindString(body), "", 1)
 			w.Header().Set("Content-Type", "text/html")
-			io.WriteString(w, strings.Replace(strings.Replace(strings.Replace(chromeHTML, "%s", "Page "+r.URL.Path[1:]+" · Host", 1), "%s", body, 1), "%s", script, 1))
+			io.WriteString(w, strings.Replace(strings.Replace(strings.Replace(chromeHTML, "%s", "Head "+r.URL.Path[1:]+" · Host", 1), "%s", body, 1), "%s", script, 1))
 		default:
 			app.Handler().ServeHTTP(w, r)
 		}
@@ -91,24 +91,27 @@ func TestBrowserPageInElement(t *testing.T) {
 			t.Fatalf("%s: the app's nav and footer are not the document's elements any more: %s", where, got)
 		}
 	}
-	heading := func(want, path string) {
+	if got := evalString(t, p, `document.title`); got != "Head a · Host" {
+		t.Fatalf("the join set the title to %q: the app's own title of the page stays until a move", got)
+	}
+	heading := func(want, path, title string) {
 		t.Helper()
 		p.WaitText("#page h1", want)
 		if got := evalString(t, p, `location.pathname`); got != path {
 			t.Fatalf("the URL is %q, want %q", got, path)
 		}
-		if got := evalString(t, p, `document.title`); got != want+" · Host" {
-			t.Fatalf("the title is %q, want %q", got, want+" · Host")
+		if got := evalString(t, p, `document.title`); got != title {
+			t.Fatalf("the title is %q, want %q", got, title)
 		}
 		chromeIntact(want)
 	}
-	heading("Page a", "/a")
+	heading("Page a", "/a", "Head a · Host")
 	p.Click("#page button")
 	p.WaitText("#n", "n1")
 
 	entries := evalString(t, p, `String(history.length)`)
 	p.Click("#to-b")
-	heading("Page b", "/b")
+	heading("Page b", "/b", "Page b · Host")
 	if got := evalString(t, p, `String(history.length)`); got == entries {
 		t.Fatalf("the move added no history entry")
 	}
@@ -117,9 +120,9 @@ func TestBrowserPageInElement(t *testing.T) {
 	p.WaitText("#n", "n1")
 
 	p.Eval(`history.back(); true`, nil)
-	heading("Page a", "/a")
+	heading("Page a", "/a", "Page a · Host")
 	p.Eval(`history.forward(); true`, nil)
-	heading("Page b", "/b")
+	heading("Page b", "/b", "Page b · Host")
 	p.Click("#page button")
 	p.WaitText("#n", "n1")
 
