@@ -9,6 +9,7 @@ package hostengine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +86,12 @@ type Config struct {
 	// Store is the app's [server] store (storeconfig.go) when set here
 	// (--store); else its configuration's: memory, redis or db.
 	Store string
+	// DB is a database the program already holds, the db store's table in
+	// place of the app's [db] url (the embedded engine: the host
+	// program's own handle and driver); DBDialect is its dialect: sqlite,
+	// postgres (pgsql) or mysql (mariadb). The engine never closes it.
+	DB        *sql.DB
+	DBDialect string
 	// CallTimeout is the app's [server] call_timeout (calltimeout.go)
 	// when set here — the flag: a duration, or "off" — else its
 	// configuration's: how long one host call may run before it fails

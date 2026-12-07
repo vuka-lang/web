@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 
+	_ "github.com/vuka-lang/web/v2/engine/sqlite"
 	"github.com/vuka-lang/web/v2/internal/hostengine"
 )
 

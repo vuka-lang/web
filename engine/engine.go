@@ -20,6 +20,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -68,6 +69,12 @@ type Config struct {
 	// Store is where sessions, sign-ins, throttle and cron claims live:
 	// "" or "memory" (the default), "redis" (needs Relay), or "db".
 	Store string
+	// DB is the program's own database handle, for the "db" store: the
+	// store's table lives in it, so the engine opens no connection (and
+	// links no driver) of its own. DBDialect is its dialect: sqlite,
+	// postgres (pgsql) or mysql (mariadb). The engine never closes it.
+	DB        *sql.DB
+	DBDialect string
 	// Relay is the Redis URL that fans broadcasts out across replicas;
 	// empty runs one replica, in memory.
 	Relay string
@@ -102,6 +109,8 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		Dev:             cfg.Dev,
 		SecureCookie:    cfg.SecureCookie,
 		Store:           cfg.Store,
+		DB:              cfg.DB,
+		DBDialect:       cfg.DBDialect,
 		Relay:           cfg.Relay,
 		Log:             cfg.Log,
 		ShutdownTimeout: cfg.ShutdownTimeout,

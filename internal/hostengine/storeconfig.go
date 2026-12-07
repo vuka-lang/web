@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/vuka-lang/ui/v2/live/host"
@@ -30,6 +31,18 @@ import (
 // (pagecache.go, kvcache.go): a cache is rebuilt from the app's data, and
 // a network round trip per get would undo it.
 
+// dialectOf is a host program's name for its database's dialect as the
+// store knows it: Laravel's "pgsql" and "mariadb" included.
+func dialectOf(name string) string {
+	if d, ok := dbSchemes[strings.ToLower(name)]; ok {
+		return d
+	}
+	if strings.EqualFold(name, "pgsql") {
+		return "postgres"
+	}
+	return name
+}
+
 // storeSetting is the app's [server] store, checked against what it
 // needs.
 func storeSetting(cfg Config, hosted bool, rs replicaSettings, appCfg map[string]any) (string, error) {
@@ -49,6 +62,9 @@ func storeSetting(cfg Config, hosted bool, rs replicaSettings, appCfg map[string
 		}
 		return kind, nil
 	case store.DB:
+		if cfg.DB != nil {
+			return kind, nil
+		}
 		if url, _ := dbSection(appCfg)["url"].(string); url == "" {
 			return "", fmt.Errorf("server.store is %q, and the app's [db] sets no url: the store is a table of the app's database — declare [db] and set its url (DB_URL)", kind)
 		}
@@ -65,7 +81,7 @@ func dbSection(appCfg map[string]any) map[string]any {
 // openStore opens the store kind names: redis on the relay's URL, db on
 // the app's database — the reads' pool when the engine has one and it
 // writes (PostgreSQL, MySQL), else a pool of its own.
-func openStore(ctx context.Context, kind string, m *host.Manifest, rs replicaSettings, appCfg map[string]any, rd *reads) (store.Store, error) {
+func openStore(ctx context.Context, cfg Config, kind string, m *host.Manifest, rs replicaSettings, appCfg map[string]any, rd *reads) (store.Store, error) {
 	prefix := "vuka:" + m.Name + ":"
 	switch kind {
 	case store.Redis:
@@ -75,6 +91,13 @@ func openStore(ctx context.Context, kind string, m *host.Manifest, rs replicaSet
 		}
 		return st, nil
 	case store.DB:
+		if cfg.DB != nil {
+			st, err := store.OpenSQL(ctx, cfg.DB, dialectOf(cfg.DBDialect), prefix, false)
+			if err != nil {
+				return nil, fmt.Errorf("server.store: %w", err)
+			}
+			return st, nil
+		}
 		sec := dbSection(appCfg)
 		raw, _ := sec["url"].(string)
 		base := ""
@@ -99,12 +122,12 @@ func openStore(ctx context.Context, kind string, m *host.Manifest, rs replicaSet
 		case u.dialect == "sqlite":
 			// one writer: SQLite serialises writes anyway, and a busy
 			// timeout waits out another engine's
-			if db, err = sql.Open("sqlite", u.path+fmt.Sprintf("?_pragma=busy_timeout(%d)", busy.Milliseconds())); err == nil {
+			if db, err = openDB("sqlite", u.path+fmt.Sprintf("?_pragma=busy_timeout(%d)", busy.Milliseconds())); err == nil {
 				db.SetMaxOpenConns(1)
 			}
 		default:
 			driver, dsn := u.driver(busy)
-			if db, err = sql.Open(driver, dsn); err == nil {
+			if db, err = openDB(driver, dsn); err == nil {
 				db.SetMaxOpenConns(4)
 				db.SetConnMaxIdleTime(5 * time.Minute)
 			}
@@ -158,7 +181,7 @@ func (e *engine) openStore(ctx context.Context, m *host.Manifest, caps hostproto
 	if err != nil {
 		return nil, err
 	}
-	return openStore(ctx, kind, m, rs, e.config, e.reads)
+	return openStore(ctx, e.cfg, kind, m, rs, e.config, e.reads)
 }
 
 func (e *engine) closeStore() {

@@ -3,15 +3,16 @@ package hostengine
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
-	_ "github.com/glebarez/go-sqlite" // "sqlite"
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib" // "pgx"
 )
@@ -163,4 +164,19 @@ func dirOf(p string) string {
 		return filepath.Dir(p)
 	}
 	return filepath.Dir(abs)
+}
+
+// openDB is sql.Open with the missing-driver case said plainly: the engine
+// links no SQLite driver of its own (the host program may link another
+// under the same name), so a SQLite URL needs one registered —
+// github.com/vuka-lang/web/v2/engine/sqlite is vuka's, a host's own under
+// "sqlite" serves as well.
+func openDB(driver, dsn string) (*sql.DB, error) {
+	if !slices.Contains(sql.Drivers(), driver) {
+		if driver == "sqlite" {
+			return nil, fmt.Errorf("no \"sqlite\" database driver is linked: import _ \"github.com/vuka-lang/web/v2/engine/sqlite\", or register the program's own under that name")
+		}
+		return nil, fmt.Errorf("no %q database driver is linked", driver)
+	}
+	return sql.Open(driver, dsn)
 }
