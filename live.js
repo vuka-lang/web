@@ -18,7 +18,17 @@
   // scroll handling here, and a move to another page is the host's visit.
   const hosted = script.hasAttribute("data-vk-host");
   let hostEl = null, hostOpts = null;
-  const base = () => hostEl || document.body; // the element the page's markup is in
+  // in: the page lives in an element of the document that wraps it in other
+  // markup (an app's root view around its page): the runtime patches that
+  // element, never the body, and keeps the rest of the document as the app
+  // made it. Unlike a hosted page, it owns the URL and history; the title
+  // follows the page, in the format data-vk-title gives (%s is the page's).
+  const inID = script.dataset.vkIn || "";
+  const base = () => hostEl || inID && document.getElementById(inID) || document.body; // the element the page's markup is in
+  const setTitle = (t) => {
+    const f = script.dataset.vkTitle;
+    document.title = f && t !== script.dataset.vkApp ? f.replace("%s", () => t) : t;
+  };
   let live = script.hasAttribute("data-vk-token"); // a page with no live parts has none, until a navigation reaches one
   const src = new URL(script.src, location.href);
   const url = (src.protocol === "https:" ? "wss://" : "ws://") + src.host + src.pathname.replace(/\.js$/, "") + "?t=";
@@ -448,7 +458,7 @@
   // head takes a page's title, and the elements of its head the document
   // lacks (a stylesheet, a script — run once added — a meta tag).
   function head(doc) {
-    if (doc.querySelector("title") && doc.title !== document.title) document.title = doc.title;
+    if (doc.querySelector("title") && (inID || doc.title !== document.title)) setTitle(doc.title);
     const have = new Set(Array.from(document.head.children, (e) => e.outerHTML));
     for (const e of Array.from(doc.head.children)) {
       if (e.tagName === "TITLE" || have.has(e.outerHTML)) continue;
@@ -5778,7 +5788,7 @@
   const noShots = () => document.documentElement.hasAttribute("data-vk-no-snapshot") || document.body.hasAttribute("data-vk-no-snapshot");
   function keepShot() {
     if (!document.body || noShots() || document.documentElement.hasAttribute("data-vk-preview") || document.body.querySelector("[data-vk-stream]")) return;
-    const b = document.body, c = b.cloneNode(true), from = Array.from(b.childNodes), to = Array.from(c.childNodes);
+    const b = base(), c = b.cloneNode(true), from = Array.from(b.childNodes), to = Array.from(c.childNodes);
     from.forEach((n, i) => { if (foreign.has(n)) to[i].remove(); }); // what the page's scripts and the runtime put in the body (the overlay host) aren't the page's
     for (const x of Array.from(c.querySelectorAll("[data-vk-overlays]"))) x.remove();
     for (const x of Array.from(c.querySelectorAll("[data-vk-once]"))) { x.textContent = ""; x.setAttribute("data-vk-once", ""); } // a value shown once isn't kept past the page
@@ -6044,7 +6054,7 @@
     for (const o of Array.from(frames.values())) closeFrame(o.el); // the page they were opened on leaves
     if (!n.patch) removed.length = 0; // another page
     try { n.patch ? page(r.html) : toPage(() => page(r.html)); } catch (err) { console.error("vuka: live: " + err.message); return fail(n.href, "patch", err.message); }
-    keepRemoved([document.body]);
+    keepRemoved([base()]);
     arrived(n, {});
     loadParts(h("Vk-Parts-Token"));
     emit("vk:patched", { ids: ["c0"] });
@@ -6103,7 +6113,7 @@
     document.documentElement.removeAttribute("data-vk-navigating");
     unpreview();
     if (m.token) token = m.token;
-    if (typeof m.title === "string" && m.title) document.title = m.title;
+    if (typeof m.title === "string" && m.title) setTitle(m.title);
     const u = new URL(n.href);
     here = u.pathname + u.search;
     if (!n.patch) {
@@ -6126,7 +6136,7 @@
       if (main && main.scrollTop) main.scrollTop = 0;
     }
     if (!n.patch) {
-      const f = document.querySelector("[autofocus]") || document.querySelector("main") || document.body.querySelector("[data-vk-id]") || document.body;
+      const f = document.querySelector("[autofocus]") || document.querySelector("main") || base().querySelector("[data-vk-id]") || document.body;
       if (!f.matches(focusable) && !f.hasAttribute("tabindex")) touch(f, "tabindex", () => f.setAttribute("tabindex", "-1"));
       f.focus({ preventScroll: true });
     }
@@ -6519,12 +6529,12 @@
       // what follows this script in the body, scripts put there before it
       // ran: the text nodes too, a teleport's anchors its owner removes by
       for (let n = script.parentNode === document.body ? script.nextSibling : null; n; n = n.nextSibling) foreign.add(n);
-      observe(document.body);
+      observe(base());
     }
     const partsToken = script && script.getAttribute ? script.getAttribute("data-vk-parts") : null;
     if (document.readyState === "complete") loadParts(partsToken);
     else window.addEventListener("load", () => { if (!partsIn) loadParts(partsToken); }, { once: true });
-    scanIn(document.body, document.documentElement.outerHTML);
+    scanIn(base(), document.documentElement.outerHTML);
   }
   // A link moves over the connection, or in place over HTTP on a page that
   // isn't live; data-vk-replace (VukaLink's replace) also takes the place of
