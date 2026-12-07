@@ -107,6 +107,9 @@ type Caps struct {
 	// results may begin a stream whose chunks the host sends with
 	// body_chunk (stream.go).
 	Stream bool
+	// Can ("can"): the host answers the can call, which a template's
+	// ctx.can(ability, record) makes (can.go).
+	Can bool
 	// Raw ("raw"): the host answers request_raw, the manifest's raw
 	// prefixes, and reads their bodies with read_body (stream.go).
 	Raw bool
@@ -187,6 +190,8 @@ func ParseCaps(names []string) Caps {
 			c.Cache = true
 		case CapForms:
 			c.Forms = true
+		case CapCan:
+			c.Can = true
 		case CapStream:
 			c.Stream = true
 		case CapRaw:
@@ -268,6 +273,9 @@ func (c Caps) List() []string {
 	if c.Forms {
 		out = append(out, CapForms)
 	}
+	if c.Can {
+		out = append(out, CapCan)
+	}
 	if c.Stream {
 		out = append(out, CapStream)
 	}
@@ -294,11 +302,15 @@ var (
 	_ host.UpdateBridge  = Bridge{}
 	_ host.GuardBridge   = Bridge{}
 	_ host.ContextBridge = Bridge{}
+	_ host.CanBridge     = Bridge{}
 )
 
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
 	var res host.MountResult
 	err := b.C.Call(ctx, "mount", req, &res)
+	if !b.Caps.FormErrors {
+		res.Errors, res.Old = nil, nil
+	}
 	return res, err
 }
 
@@ -447,6 +459,10 @@ func Serve(b host.HostBridge) Handler {
 			}
 		case "choices":
 			if r, ok, err := serveChoices(ctx, b, params); ok { // forms.go
+				return r, err
+			}
+		case "can":
+			if r, ok, err := serveCan(ctx, b, params); ok { // can.go
 				return r, err
 			}
 		case "request_raw":
