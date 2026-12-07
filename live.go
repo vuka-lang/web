@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -128,6 +129,16 @@ func LiveKey(key []byte) Option { return OptionFunc(func(a *App) { a.liveKey = k
 // By default only the app's own origin may.
 func LiveOrigins(patterns ...string) Option {
 	return OptionFunc(func(a *App) { a.liveOrigins = append(a.liveOrigins, patterns...) })
+}
+
+// LiveCSRF names the CSRF token of a framework that guards the runtime's
+// POSTs itself (a Laravel-style Go app's ValidateCSRFToken): the page's
+// script tag carries fn's value as data-vk-csrf, and the runtime sends it
+// as X-CSRF-TOKEN with every POST it makes — unless the page has a
+// csrf-token meta tag, or an XSRF-TOKEN cookie, which it prefers, as they
+// follow the token's rotation at a sign-in.
+func LiveCSRF(fn func(r *http.Request) string) Option {
+	return OptionFunc(func(a *App) { a.liveCSRF = fn })
 }
 
 // LiveProtocol caps the live protocol version the app speaks: 2 (render
@@ -817,7 +828,13 @@ func (a *App) scriptTag(r *http.Request, token string) string {
 			tb = ` data-vk-toolbar="` + e.ID + `"` // the socket's messages join the page's record
 		}
 	}
-	return `<script src="` + live + `?v=` + tag + `" data-vk-token="` + token + `"` + root + tb + build + ` defer></script>`
+	var csrf string
+	if a.liveCSRF != nil {
+		if t := a.liveCSRF(r); t != "" {
+			csrf = ` data-vk-csrf="` + html.EscapeString(t) + `"`
+		}
+	}
+	return `<script src="` + live + `?v=` + tag + `" data-vk-token="` + token + `"` + root + tb + build + csrf + ` defer></script>`
 }
 
 // A join token names the page a live connection rebuilds: its URI, when the
