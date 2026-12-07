@@ -185,3 +185,37 @@ func TestRouteNamesFailReady(t *testing.T) {
 		t.Errorf("a name twice: %v", err)
 	}
 }
+
+// External routes (the host's own, outside the manifest) are link targets:
+// the engine writes their paths, under a mount prefix as it does a route's,
+// and serves nothing there.
+func TestExternalRouteLinks(t *testing.T) {
+	m, err := host.DecodeManifest([]byte(`{"v":0,"name":"ext",
+		"external":[{"name":"login","path":"/login"},{"name":"users.show","path":"/users/{user}"}],
+		"routes":[{"path":"/links","component":"Links"}],
+		"components":[{"name":"Links","ir":{"s":["<a","></a><a","></a>"],"d":[
+			{"t":"attr","name":"href","x":{"url":"login"}},
+			{"t":"attr","name":"href","x":{"url":"users.show","args":[{"lit":7}]}}]},"state":{},"events":[]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewApp(m, hosttest.NewFake(map[string]hosttest.Behavior{"Links": {
+		Mount: func(map[string]any, string) (map[string]any, []string, error) { return map[string]any{}, nil, nil },
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mounted("/gw", app.Handler()))
+	t.Cleanup(func() { srv.Close(); app.Stop(context.Background()) })
+	code, page := get(t, srv.URL+"/gw/links")
+	if got := hrefs(t, page); code != 200 || !slices.Equal(got, []string{"/gw/login", "/gw/users/7"}) {
+		t.Errorf("%d %q", code, got)
+	}
+	if code, _ := get(t, srv.URL+"/gw/login"); code != 404 {
+		t.Errorf("an external path is served: %d", code)
+	}
+	_, err = host.DecodeManifest([]byte(`{"v":0,"name":"a","external":[{"name":"login","path":"/login"}],"routes":[{"path":"/","component":"C"}],"components":[{"name":"C","ir":{"s":["<a","></a>"],"d":[{"t":"attr","name":"href","x":{"url":"nope"}}]},"state":{},"events":[]}]}`))
+	if err == nil || !strings.Contains(err.Error(), "no route is named") {
+		t.Errorf("an unknown name: %v", err)
+	}
+}
