@@ -84,3 +84,15 @@ func TestBrowserHostedPage(t *testing.T) {
 	p.Click("#host button")
 	p.WaitText("#host span", "m2 n1")
 }
+
+// A hosted page whose session is gone (a token the server doesn't know, as
+// after history brings back an old page) asks its host for a fresh render
+// instead of loading the document.
+func TestBrowserHostedReload(t *testing.T) {
+	p := hostedServer(t)
+	p.Eval(`window.mount("/m").then(() => { window.unmount(); const el = document.getElementById("host"); el.innerHTML = "<p>old</p>"; window.vuka.attach(el, { token: "stale", reload: () => window.reloads++, visit: () => {} }); })`, nil)
+	p.Wait(`window.reloads === 1`)
+	if got := evalString(t, p, `location.pathname`); got != "/host" {
+		t.Fatalf("the document moved to %q", got)
+	}
+}
