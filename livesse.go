@@ -77,7 +77,7 @@ var errStreamClosed = errors.New("live: the stream closed")
 type sseConn struct {
 	id   string
 	hub  *hub
-	in   chan []byte   // the browser's messages, from its POSTs
+	in   chan inMsg    // the browser's messages, from its POSTs
 	done chan struct{} // closed once the stream ends
 
 	mu    sync.Mutex // writes, from the connection's loop, its pings and closeAll
@@ -101,7 +101,7 @@ func (a *App) acceptStream(w http.ResponseWriter, r *http.Request) (*sseConn, *h
 	h.Set("Cache-Control", "no-cache, no-transform")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	s := &sseConn{id: newStreamID(), hub: a.hub, in: make(chan []byte), done: make(chan struct{}), w: w, rc: rc}
+	s := &sseConn{id: newStreamID(), hub: a.hub, in: make(chan inMsg), done: make(chan struct{}), w: w, rc: rc}
 	ready, _ := json.Marshal(map[string]string{"id": s.id})
 	io.WriteString(w, streamPad)
 	if err := s.event("ready", ready); err != nil {
@@ -154,14 +154,27 @@ func (s *sseConn) deadline(ctx context.Context) {
 }
 
 func (s *sseConn) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	b, _, err := s.readMsg(ctx)
+	return websocket.MessageText, b, err
+}
+
+// readMsg is Read with the request that carried the message, when one did.
+func (s *sseConn) readMsg(ctx context.Context) ([]byte, *eventReq, error) {
 	select {
-	case b := <-s.in:
-		return websocket.MessageText, b, nil
+	case m := <-s.in:
+		return m.data, m.req, nil
 	case <-s.done:
-		return 0, nil, errStreamClosed
+		return nil, nil, errStreamClosed
 	case <-ctx.Done():
-		return 0, nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
+}
+
+// inMsg is one POSTed message: its JSON, and the request that carried it
+// when the app takes events over HTTP (LiveEvents).
+type inMsg struct {
+	data []byte
+	req  *eventReq
 }
 
 func (s *sseConn) Write(ctx context.Context, _ websocket.MessageType, p []byte) error {
@@ -223,9 +236,9 @@ func (s *sseConn) end() {
 
 // deliver hands a POSTed message to the connection's read pump; false when
 // the connection ended first.
-func (s *sseConn) deliver(ctx context.Context, data []byte) bool {
+func (s *sseConn) deliver(ctx context.Context, data []byte, req *eventReq) bool {
 	select {
-	case s.in <- data:
+	case s.in <- inMsg{data, req}:
 		return true
 	case <-s.done:
 	case <-ctx.Done():
@@ -260,7 +273,7 @@ func (a *App) serveLiveSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
 		return
 	}
-	if !s.deliver(r.Context(), data) {
+	if !s.deliver(r.Context(), data, nil) {
 		http.Error(w, "live: no such connection", http.StatusConflict)
 		return
 	}
@@ -292,4 +305,87 @@ func (a *App) liveOriginOK(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// EventHeader carries the id of the live connection an event's POST is for:
+// the id its stream's ready event named.
+const EventHeader = "Vk-Event"
+
+// LiveEvents has a live page's events go as ordinary HTTP requests: each
+// one a POST on the page's own URL, with the connection's id in EventHeader
+// and the message as the body, which the app's routing, middleware and
+// error handling carry like any other request's. The event runs on the
+// page's connection, with the request's context ahead of the page's own: the
+// request's session, scope and sign-in, not the join's. The reply (and
+// every later push) still comes down the connection's event stream, in
+// order with the rest; the POST answers 204 once the event has run, a
+// refusal's status (401, 403, 419, 429, …) when the app's middleware
+// stopped it, 409 when the connection is gone or the visitor changed since
+// the page joined. A page then connects over the event stream, never a
+// socket: its pushes alone ride it.
+func LiveEvents() Option {
+	return OptionFunc(func(a *App) { a.httpEvents = true })
+}
+
+// eventReq is an event's POST, for the connection's loop to run it under and
+// answer.
+type eventReq struct {
+	ctx    context.Context
+	done   chan struct{}
+	status int // what the POST answers once done closes (204 unset)
+}
+
+func (q *eventReq) finish(status int) {
+	q.status = status
+	close(q.done)
+}
+
+// liveEvents answers an event's POST before routing: the route its URL names
+// has run its middleware already (the app's, in the program that mounted
+// this one), so the event takes what that left on the context.
+func (a *App) liveEvents(h http.Handler) http.Handler {
+	if !a.httpEvents {
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id := r.Header.Get(EventHeader); id != "" && r.Method == http.MethodPost {
+			a.serveLiveEvent(w, r, id)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) serveLiveEvent(w http.ResponseWriter, r *http.Request, id string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !a.liveOriginOK(r) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
+	s := a.hub.stream(id)
+	if s == nil {
+		http.Error(w, "live: no such connection", http.StatusConflict)
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+		return
+	}
+	req := &eventReq{ctx: r.Context(), done: make(chan struct{})}
+	if !s.deliver(r.Context(), data, req) {
+		http.Error(w, "live: no such connection", http.StatusConflict)
+		return
+	}
+	select {
+	case <-req.done:
+		if req.status != 0 && req.status != http.StatusNoContent {
+			http.Error(w, "live: the page must load again", req.status)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case <-s.done:
+		http.Error(w, "live: no such connection", http.StatusConflict)
+	case <-r.Context().Done():
+	}
 }

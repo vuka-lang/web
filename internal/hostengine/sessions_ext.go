@@ -37,6 +37,16 @@ type Sessions interface {
 	// where the session can no longer be written: a response already on
 	// its way.
 	Put(ctx context.Context, set map[string]any, del []string) error
+	// User is who ctx's request is signed in as, from the program's own
+	// sign-in: what {ctx.user} and ctx.can read. nil for no one.
+	User(ctx context.Context) *SessionUser
+}
+
+// SessionUser is the program's signed-in user as the engine reads it.
+type SessionUser struct {
+	ID     string
+	Perms  []string
+	Record any // what {ctx.user.name} reads fields of
 }
 
 var (

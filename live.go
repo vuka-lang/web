@@ -834,7 +834,11 @@ func (a *App) scriptTag(r *http.Request, token string) string {
 			csrf = ` data-vk-csrf="` + html.EscapeString(t) + `"`
 		}
 	}
-	return `<script src="` + live + `?v=` + tag + `" data-vk-token="` + token + `"` + root + tb + build + csrf + ` defer></script>`
+	var events string
+	if a.httpEvents {
+		events = ` data-vk-events="http"` // the runtime POSTs its events (LiveEvents)
+	}
+	return `<script src="` + live + `?v=` + tag + `" data-vk-token="` + token + `"` + root + tb + build + csrf + events + ` defer></script>`
 }
 
 // A join token names the page a live connection rebuilds: its URI, when the

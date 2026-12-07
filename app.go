@@ -71,6 +71,7 @@ type App struct {
 	liveLayout  func(ui.Node) ui.Node
 	liveKey     []byte
 	liveOrigins []string
+	httpEvents  bool                       // LiveEvents
 	liveCSRF    func(*http.Request) string // the token the runtime sends back (LiveCSRF)
 	liveDeflate LiveCompressionMode
 	liveTTL     time.Duration
@@ -561,6 +562,7 @@ func (a *App) build() (http.Handler, error) {
 		h = newSlashes(h, served, targets)
 	}
 	h = a.notFoundPages(h)
+	h = a.liveEvents(h)
 	h = a.pickParts(h) // inside the app's middleware, which says who the visitor is
 	h = a.csrfProtect(h)
 	for i := len(a.mw) - 1; i >= 0; i-- {

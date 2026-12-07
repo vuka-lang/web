@@ -95,6 +95,10 @@ type Config struct {
 	// Sessions is the program's own session in place of the engine's
 	// visitor cookie (sessions_ext.go); nil keeps the cookie.
 	Sessions Sessions
+	// HTTPEvents has the live pages' events go as POSTs on the page's own URL
+	// (web.LiveEvents), through the program's routing and middleware; the
+	// pushes still come down an event stream.
+	HTTPEvents bool
 	// CallTimeout is the app's [server] call_timeout (calltimeout.go)
 	// when set here — the flag: a duration, or "off" — else its
 	// configuration's: how long one host call may run before it fails
@@ -927,6 +931,9 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	}
 	e.name = m.Name
 	opts = append(opts, srvOpts...)
+	if e.cfg.HTTPEvents {
+		opts = append(opts, web.LiveEvents())
+	}
 	sts := newStreams(caps.Stream, rawMaxBody(e.cfg, hosted(m, caps)), e.logf) // streams.go
 	e.streams.Store(sts)
 	opts = append(opts, streamsOption(sts))
