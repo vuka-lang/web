@@ -52,6 +52,9 @@ type visitors struct {
 	// asset reports a request for one of the manifest's static files
 	// (assets.go), which gets no cookie; nil without assets.
 	asset func(*http.Request) bool
+	// ext is the program's own session in place of the cookie, for an
+	// embedded engine (sessions_ext.go); nil: the engine's cookie.
+	ext Sessions
 }
 
 // visitorCtx is a request's visitor: the session's key, and the response
@@ -94,14 +97,13 @@ func (v *visitors) options() []web.Option {
 	if v.ident != nil {
 		check = append(check, web.LiveCheck(v.ident.liveCheck))
 	}
-	return append(check,
+	opts := append(check,
 		web.LiveIdentity(func(ctx context.Context) string {
 			if vc := visitorOf(ctx); vc != nil {
 				return vc.current()
 			}
 			return ""
 		}),
-		web.SessionCookies(VisitorCookie),
 		web.OptionFunc(func(app *web.App) {
 			v.app = app
 			if v.ident != nil {
@@ -110,6 +112,10 @@ func (v *visitors) options() []web.Option {
 			app.Use(v.middleware)
 		}),
 	)
+	if v.ext != nil {
+		return append(opts, web.LiveCSRF(func(r *http.Request) string { return v.ext.Token(r.Context()) }))
+	}
+	return append(opts, web.SessionCookies(VisitorCookie))
 }
 
 // middleware reads the request's cookie into its context, setting one
@@ -120,6 +126,11 @@ func (v *visitors) options() []web.Option {
 func (v *visitors) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		vc := &visitorCtx{v: v, w: w, r: r, live: r.Header.Get("X-Vuka-Live") != "" || r.Header.Get("Upgrade") != ""}
+		if v.ext != nil {
+			vc.key = externalKey(r.Context(), v.ext)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), visitorKey{}, vc)))
+			return
+		}
 		if c, err := r.Cookie(VisitorCookie); err == nil && wellFormed(c.Value) {
 			vc.key = storeKey(c.Value)
 			if !vc.live {
@@ -192,6 +203,15 @@ func (v *visitors) visitor(ctx context.Context) (*host.Visitor, error) {
 	}
 	key := vc.current()
 	out := &host.Visitor{ID: key, Values: map[string]any{}}
+	if v.ext != nil {
+		if key != "" {
+			out.Values = v.ext.Values(ctx)
+			if out.Values == nil {
+				out.Values = map[string]any{}
+			}
+		}
+		return out, nil
+	}
 	if v.ident != nil { // first: a sign-in revoked since ends its session, values and all
 		u, err := v.ident.current(ctx, vc)
 		if err != nil {
@@ -225,6 +245,15 @@ func (v *visitors) write(ctx context.Context, w *host.SessionWrite) error {
 	}
 	if err := checkValues(w.Set); err != nil {
 		return err
+	}
+	if v.ext != nil {
+		if w.SignIn != nil || w.SignOut || w.Login != nil || w.Cycle {
+			return errExternalCycle
+		}
+		if len(w.Set) == 0 && len(w.Delete) == 0 {
+			return nil
+		}
+		return v.ext.Put(ctx, w.Set, w.Delete)
 	}
 	if w.SignIn != nil || w.SignOut || w.Login != nil {
 		return v.writeIdentity(ctx, w) // identity.go

@@ -71,6 +71,7 @@ type App struct {
 	liveLayout  func(ui.Node) ui.Node
 	liveKey     []byte
 	liveOrigins []string
+	liveCSRF    func(*http.Request) string // the token the runtime sends back (LiveCSRF)
 	liveDeflate LiveCompressionMode
 	liveTTL     time.Duration
 	liveMax     int // the newest live protocol version spoken

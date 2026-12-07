@@ -92,6 +92,9 @@ type Config struct {
 	// postgres (pgsql) or mysql (mariadb). The engine never closes it.
 	DB        *sql.DB
 	DBDialect string
+	// Sessions is the program's own session in place of the engine's
+	// visitor cookie (sessions_ext.go); nil keeps the cookie.
+	Sessions Sessions
 	// CallTimeout is the app's [server] call_timeout (calltimeout.go)
 	// when set here — the flag: a duration, or "off" — else its
 	// configuration's: how long one host call may run before it fails
@@ -889,7 +892,7 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	// the app's routes, for its events' gates (identity.go)
 	var gates *host.App
 	if caps.Session { // visitor.go
-		v := &visitors{store: newVisitsOn(e.store), secure: e.cfg.SecureCookie, asset: assetRequests(m)}
+		v := &visitors{store: newVisitsOn(e.store), secure: e.cfg.SecureCookie, asset: assetRequests(m), ext: e.cfg.Sessions}
 		if caps.Identity { // identity.go
 			if v.ident, err = newIdentity(m.Identity, hostproto.Bridge{C: e.hostCaller(), Caps: caps}); err != nil {
 				return nil, nil, err

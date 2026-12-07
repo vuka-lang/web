@@ -75,6 +75,9 @@ type Config struct {
 	// postgres (pgsql) or mysql (mariadb). The engine never closes it.
 	DB        *sql.DB
 	DBDialect string
+	// Sessions is the program's own session, in place of the engine's
+	// visitor cookie; nil keeps the cookie.
+	Sessions Sessions
 	// Relay is the Redis URL that fans broadcasts out across replicas;
 	// empty runs one replica, in memory.
 	Relay string
@@ -86,6 +89,30 @@ type Config struct {
 	// pipe instead of direct calls: the full framed path, for parity
 	// checks. Serving is the same either way.
 	Frames bool
+}
+
+// Sessions is a program's own session in place of the engine's visitor
+// cookie (vk_visitor): the engine sets no cookie and keeps no session of
+// its own, and identifies a visitor by the program's session. The ctx of
+// each method carries the request the program's middleware ran on.
+//
+//   - ID is the session's id on that request, "" for none; the engine
+//     hashes it before a page or host sees it.
+//   - Token is the session's CSRF token; the runtime sends it back as
+//     X-CSRF-TOKEN with every POST (unless the page has a csrf-token meta
+//     tag or an XSRF-TOKEN cookie, which it prefers).
+//   - Values and Put are the values a host's session writes keep: the
+//     program's session is where they live. Put may refuse where the
+//     session can no longer be written.
+//
+// With Sessions, a host's sign_in, sign_out, login and cycle are refused:
+// the program signs its users in, and the engine reads who a request is
+// from the request itself.
+type Sessions interface {
+	ID(ctx context.Context) string
+	Token(ctx context.Context) string
+	Values(ctx context.Context) map[string]any
+	Put(ctx context.Context, set map[string]any, del []string) error
 }
 
 // Engine is a running embedded engine.
@@ -111,6 +138,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		Store:           cfg.Store,
 		DB:              cfg.DB,
 		DBDialect:       cfg.DBDialect,
+		Sessions:        sessionsOf(cfg.Sessions),
 		Relay:           cfg.Relay,
 		Log:             cfg.Log,
 		ShutdownTimeout: cfg.ShutdownTimeout,
@@ -226,3 +254,20 @@ func (e *Engine) Close(ctx context.Context) error {
 	}
 	return err
 }
+
+// sessionsOf is s as the hostengine's interface (a nil stays nil).
+func sessionsOf(s Sessions) hostengine.Sessions {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// CloseLive closes the live pages match selects: they load again, as a
+// reload would. match runs once per joined page, on the caller's
+// goroutine, with the context of the page's join.
+func (e *Engine) CloseLive(match func(ctx context.Context) bool) int { return e.a.CloseLive(match) }
+
+// CloseSession closes the live pages of the program's session id (a
+// Sessions' ID): what a sign-out calls so no stale tab keeps running.
+func (e *Engine) CloseSession(id string) int { return e.a.CloseSession(id) }

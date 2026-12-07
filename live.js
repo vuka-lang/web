@@ -28,6 +28,24 @@
   let rec = null; // what the running chain changed since its last push
   let ws = null, joined = false, ref = 0, attempt = 0, timer = 0, trees = null;
 
+  // frameworkCSRF adds the token of a framework that guards the runtime's POSTs
+  // itself (data-vk-csrf, LiveCSRF; a Laravel-style app's ValidateCSRFToken) to
+  // headers h, read as each request goes out because a sign-in rotates it: the
+  // XSRF-TOKEN cookie first (what axios sends), else the page's csrf-token meta
+  // tag, else the value the page was rendered with. A request already carrying
+  // the app's own X-CSRF-Token keeps it.
+  function frameworkCSRF(h) {
+    if (Object.keys(h).some((k) => k.toLowerCase() === "x-csrf-token")) return h;
+    const c = typeof document.cookie === "string" && document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
+    if (c) {
+      try { h["X-XSRF-TOKEN"] = decodeURIComponent(c[1]); return h; } catch (_) {}
+    }
+    const m = document.querySelector && document.querySelector('meta[name="csrf-token"]');
+    const t = m && m.content || script.dataset && script.dataset.vkCsrf;
+    if (t) h["X-CSRF-TOKEN"] = t;
+    return h;
+  }
+
   const state = (s) => document.documentElement.setAttribute("data-vk-state", s);
   const emit = (name, detail) => document.dispatchEvent(new CustomEvent(name, { detail }));
 
@@ -180,7 +198,7 @@
     const pump = () => {
       if (sending || done || !queue.length) return;
       sending = true;
-      fetch(httpLive + "?c=" + encodeURIComponent(id), { method: "POST", body: queue[0], headers: { "Content-Type": "text/plain;charset=UTF-8" }, credentials: "same-origin", cache: "no-store" }).then((r) => {
+      fetch(httpLive + "?c=" + encodeURIComponent(id), { method: "POST", body: queue[0], headers: frameworkCSRF({ "Content-Type": "text/plain;charset=UTF-8" }), credentials: "same-origin", cache: "no-store" }).then((r) => {
         sending = false;
         if (r.status !== 204) return end(1006, "");
         queue.shift();
@@ -1086,6 +1104,7 @@
     xhr.setRequestHeader("Vk-Upload", ticket.value);
     xhr.setRequestHeader("Vk-Upload-Name", encodeURIComponent(file.name));
     if (csrf && csrf.value) xhr.setRequestHeader("X-CSRF-Token", csrf.value);
+    else for (const [k, v] of Object.entries(frameworkCSRF({}))) xhr.setRequestHeader(k, v);
     if (file.type) xhr.setRequestHeader("Content-Type", file.type);
     xhr.send(file);
   }
@@ -1114,7 +1133,7 @@
     };
     const action = httpURL(form.getAttribute("action") || location.href);
     if (!action || action.origin !== location.origin) return done();
-    fetch(action.href, { method: "POST", body: fd, headers: { "Vk-Form": mode }, credentials: "same-origin" }).then((res) => {
+    fetch(action.href, { method: "POST", body: fd, headers: frameworkCSRF({ "Vk-Form": mode }), credentials: "same-origin" }).then((res) => {
       const json = /^application\/json/i.test(res.headers.get("Content-Type") || "");
       return (json ? res.json() : res.text()).then((body) => ({ res, json, body }));
     }).then(({ res, json, body }) => {
@@ -5496,6 +5515,7 @@
     body.set("_vk_reads", JSON.stringify(reads));
     const headers = { "Vk-Call": a.t };
     if (a.csrf) headers["X-CSRF-Token"] = a.csrf;
+    else frameworkCSRF(headers);
     fetch(u.href, { method: "POST", body, headers, credentials: "same-origin", signal: ctl ? ctl.signal : undefined })
       .then((res) => res.json().catch(() => ({})).then((b) => ({ res, b }))).then(({ res, b }) => {
         if (!preds.has(id)) return; // timed out
@@ -5564,6 +5584,7 @@
       init.method = "POST";
       init.body = serverBody(a.sv, read, f);
       if (a.csrf) init.headers["X-CSRF-Token"] = a.csrf;
+      else frameworkCSRF(init.headers);
     } else if (a.read) {
       u.searchParams.set("_vk_args", args);
       if (form) u.searchParams.set("_vk_form", form);
@@ -5576,6 +5597,7 @@
       init.method = "POST";
       init.body = body;
       if (a.csrf) init.headers["X-CSRF-Token"] = a.csrf;
+      else frameworkCSRF(init.headers);
     }
     fetch(u.href, init).then((res) => res.json().catch(() => ({})).then((body) => ({ res, body }))).then(({ res, body }) => {
       if (body.redirect) {
@@ -5624,7 +5646,7 @@
     u.hash = "";
     const body = new URLSearchParams();
     for (const [k, vs] of Object.entries(formOf(form, e.submitter))) vs.forEach((v) => body.append(k, v));
-    fetch(u.href, { method: "POST", body, credentials: "same-origin", cache: "no-store", headers: { "Vk-Push": ref } })
+    fetch(u.href, { method: "POST", body, credentials: "same-origin", cache: "no-store", headers: frameworkCSRF({ "Vk-Push": ref }) })
       .then((res) => res.json().catch(() => ({})).then((b) => ({ res, b })))
       .then(({ res, b }) => {
         form.removeAttribute("aria-busy");
