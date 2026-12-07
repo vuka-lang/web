@@ -89,7 +89,7 @@ func openReads(ctx context.Context, m *host.Manifest, cfg map[string]any) (*read
 		busy = time.Duration(s * float64(time.Second))
 	}
 	driver, dsn := u.driver(busy)
-	db, err := sql.Open(driver, dsn)
+	db, err := openDB(driver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("reads: [db] url %s: %v", u.redacted, err)
 	}
@@ -104,7 +104,7 @@ func openReads(ctx context.Context, m *host.Manifest, cfg map[string]any) (*read
 			// the reads' pool is query-only; writes get SQLite's one
 			// writer, as the store does: SQLite serialises writes anyway,
 			// and the busy timeout waits out another process's
-			wdb, err := sql.Open("sqlite", u.path+fmt.Sprintf("?_pragma=busy_timeout(%d)", busy.Milliseconds()))
+			wdb, err := openDB("sqlite", u.path+fmt.Sprintf("?_pragma=busy_timeout(%d)", busy.Milliseconds()))
 			if err != nil {
 				db.Close()
 				return nil, fmt.Errorf("writes: [db] url %s: %v", u.redacted, err)
