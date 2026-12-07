@@ -107,6 +107,8 @@ type Config struct {
 //   - Token is the session's CSRF token; the runtime sends it back as
 //     X-CSRF-TOKEN with every POST (unless the page has a csrf-token meta
 //     tag or an XSRF-TOKEN cookie, which it prefers).
+//   - User is who the request is signed in as: the program owns the
+//     sign-in, so the engine reads it from there.
 //   - Values and Put are the values a host's session writes keep: the
 //     program's session is where they live. Put may refuse where the
 //     session can no longer be written.
@@ -119,7 +121,13 @@ type Sessions interface {
 	Token(ctx context.Context) string
 	Values(ctx context.Context) map[string]any
 	Put(ctx context.Context, set map[string]any, del []string) error
+	User(ctx context.Context) *SessionUser
 }
+
+// SessionUser is the program's signed-in user as the engine reads it, for
+// {ctx.user} and ctx.can: its id, the perms ctx.can matches (wildcards
+// allowed) and the record whose fields a template reads.
+type SessionUser = hostengine.SessionUser
 
 // Engine is a running embedded engine.
 type Engine struct {

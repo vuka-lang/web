@@ -85,6 +85,20 @@ func contextProcessors(m *host.Manifest, ha *host.App, b host.HostBridge) []any 
 func ctxVar(ctx context.Context) (any, error) {
 	visitorInput(ctx)
 	vc := visitorOf(ctx)
+	if vc != nil && vc.v != nil && vc.v.ext != nil {
+		ext := vc.v.ext
+		u := ext.User(ctx)
+		web.RecordInput(ctx, web.Input{Key: "user", Personal: true, Now: func(ctx context.Context) string {
+			if cur := ext.User(ctx); cur != nil {
+				return cur.ID
+			}
+			return ""
+		}})
+		if u == nil {
+			return host.CtxValue(nil), nil
+		}
+		return host.CtxValue(&host.User{ID: u.ID, Perms: u.Perms, Record: u.Record}), nil
+	}
 	if vc == nil || vc.v == nil || vc.v.ident == nil {
 		return host.CtxValue(nil), nil
 	}

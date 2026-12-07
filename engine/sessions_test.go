@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -25,6 +26,7 @@ type framework struct {
 }
 
 type sessKey struct{}
+type userKey struct{}
 
 func (f *framework) ID(ctx context.Context) string {
 	s, _ := ctx.Value(sessKey{}).(string)
@@ -44,6 +46,12 @@ func (f *framework) Values(ctx context.Context) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+func (f *framework) User(ctx context.Context) *engine.SessionUser {
+	if u, _ := ctx.Value(userKey{}).(string); u != "" {
+		return &engine.SessionUser{ID: u, Perms: []string{"posts.*"}, Record: map[string]any{"name": "Ada"}}
+	}
+	return nil
 }
 func (f *framework) Put(ctx context.Context, set map[string]any, del []string) error {
 	f.mu.Lock()
@@ -89,6 +97,9 @@ func newFramework(t *testing.T, f *framework, h host.HostBridge) (*engine.Engine
 	return e, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id := r.Header.Get("X-Session"); id != "" {
 			r = r.WithContext(context.WithValue(r.Context(), sessKey{}, id))
+		}
+		if u := r.Header.Get("X-User"); u != "" {
+			r = r.WithContext(context.WithValue(r.Context(), userKey{}, u))
 		}
 		e.Handler().ServeHTTP(w, r)
 	})
@@ -202,5 +213,51 @@ func TestCloseSessionClosesItsPages(t *testing.T) {
 		t.Fatal("the other session's page got a message")
 	} else if websocket.CloseStatus(err) != -1 {
 		t.Fatalf("the other session's page was closed: %v", err)
+	}
+}
+
+// loaderHost lets the identity cap on and reads the program's user in markup.
+type loaderHost struct{ echoHost }
+
+func (loaderHost) LoadUser(ctx context.Context, req host.LoadUserRequest) (host.LoadUserResult, error) {
+	return host.LoadUserResult{}, nil
+}
+
+// {ctx.user} and ctx.can read the program's own sign-in.
+func TestProgramSessionGivesCtxUser(t *testing.T) {
+	m := map[string]any{
+		"v": 0, "name": "echo",
+		"routes": []any{map[string]any{"path": "/", "component": "Echo"}},
+		"components": []any{map[string]any{
+			"name": "Echo", "state": map[string]any{"msg": map[string]any{"kind": "string"}}, "events": []string{},
+			"ir": map[string]any{
+				"s": []string{`<main><p>`, `</p></main>`},
+				"d": []any{map[string]any{"t": "v", "p": []string{"ctx", "user", "name"}, "esc": "text"}},
+			},
+		}},
+	}
+	mb, _ := json.Marshal(m)
+	e, err := engine.New(context.Background(), engine.Config{Manifest: mb, Host: loaderHost{}, Caps: []string{"session", "identity"}, Sessions: &framework{values: map[string]any{}}, Log: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close(context.Background()) })
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), sessKey{}, "abcdef0123456789"))
+		if u := r.Header.Get("X-User"); u != "" {
+			r = r.WithContext(context.WithValue(r.Context(), userKey{}, u))
+		}
+		e.Handler().ServeHTTP(w, r)
+	})
+	for user, want := range map[string]string{"7": "<p>Ada</p>", "": "<p></p>"} {
+		req := httptest.NewRequest("GET", "/", nil)
+		if user != "" {
+			req.Header.Set("X-User", user)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("user %q: %d\n%s", user, rec.Code, rec.Body)
+		}
 	}
 }
