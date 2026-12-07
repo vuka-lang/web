@@ -345,6 +345,16 @@ type loaderInfo struct {
 	Failed    bool                 `json:"x,omitempty"`  // and the island build failed
 }
 
+// islandURL is where an island chunk or stylesheet loads from: a file
+// under /_vuka/i/, or the URL the manifest gives whole (a bundler's dev
+// server serving the island, with hot reload).
+func islandURL(ref string) string {
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		return ref
+	}
+	return islandsPrefix + ref
+}
+
 func (s *assetSet) info() loaderInfo {
 	li := loaderInfo{Modules: map[string]string{}, Methods: map[string][]string{}}
 	for id, sc := range s.m.Scopes {
@@ -366,13 +376,13 @@ func (s *assetSet) info() loaderInfo {
 		for name, is := range s.m.Islands {
 			adapter := ""
 			if is.Adapter != "" {
-				adapter = islandsPrefix + is.Adapter
+				adapter = islandURL(is.Adapter)
 			}
-			li.Islands[name] = [2]string{islandsPrefix + is.Module, adapter}
+			li.Islands[name] = [2]string{islandURL(is.Module), adapter}
 		}
 	}
 	for _, css := range s.m.IslandCSS {
-		li.IslandCSS = append(li.IslandCSS, islandsPrefix+css)
+		li.IslandCSS = append(li.IslandCSS, islandURL(css))
 	}
 	if s.dir != "" {
 		li.Listen = true

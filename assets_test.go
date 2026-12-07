@@ -322,6 +322,28 @@ func TestIslandAssets(t *testing.T) {
 	}
 }
 
+// A manifest may give an island's module and stylesheets as whole URLs: a
+// bundler's dev server serving them, with hot reload.
+func TestIslandAssetsServedElsewhere(t *testing.T) {
+	RegisterAssets([]byte(`{"islands":{"Counter":{"name":"Counter","module":"http://localhost:5173/@id/__x00__vuka-island:Counter"},"Clock":{"name":"Clock","module":"clock.js"}},"islandCSS":["http://localhost:5173/app.css","app.css"]}`))
+	t.Cleanup(func() { RegisterAssets(nil) })
+	srv := httptest.NewServer(scopedApp().Handler())
+	defer srv.Close()
+
+	res, _ := http.Get(srv.URL + "/_vuka/c/loader.js")
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	for _, want := range []string{
+		`"Counter":["http://localhost:5173/@id/__x00__vuka-island:Counter",""]`,
+		`"Clock":["/_vuka/i/clock.js",""]`,
+		`"ic":["http://localhost:5173/app.css","/_vuka/i/app.css"]`,
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("loader missing %s: %s", want, b)
+		}
+	}
+}
+
 // The toolbar's Assets panel lists the page's scoped components.
 func TestAssetsToolbar(t *testing.T) {
 	devAssets(t)
