@@ -11,6 +11,14 @@
   "use strict";
   const script = document.currentScript;
   if (!script || window.vuka && window.vuka.connect) return;
+  // hosted: the page lives in an element another framework owns (an Inertia
+  // page component, say) and not in the document — attach gives it the
+  // element, its token and the host's own navigation (visit, reload);
+  // detach takes it away. The host owns the URL: no history, popstate or
+  // scroll handling here, and a move to another page is the host's visit.
+  const hosted = script.hasAttribute("data-vk-host");
+  let hostEl = null, hostOpts = null;
+  const base = () => hostEl || document.body; // the element the page's markup is in
   let live = script.hasAttribute("data-vk-token"); // a page with no live parts has none, until a navigation reaches one
   const src = new URL(script.src, location.href);
   const url = (src.protocol === "https:" ? "wss://" : "ws://") + src.host + src.pathname.replace(/\.js$/, "") + "?t=";
@@ -272,6 +280,10 @@
       state("closed");
       return fail(reason || "live: the page can't reconnect");
     }
+    if (hostOpts && hostOpts.reload) {
+      stamp("vk-reload");
+      return hostOpts.reload(reason);
+    }
     if (build && typeof fetch === "function" && now - last("vk-recover") >= 10000) {
       stamp("vk-recover");
       return recover();
@@ -322,7 +334,7 @@
           try { page(m.html); } finally { seeding = false; }
         }
         joinedOnce = true;
-        keepRemoved([document.body]);
+        keepRemoved([base()]);
         markActive();
         emit("vk:patched", { ids: ["c0"], join: true });
         pushed(m.js);
@@ -423,14 +435,14 @@
     let next;
     if (/<(html|body)[\s>]/i.test(html)) {
       const doc = new DOMParser().parseFromString(html, "text/html");
-      head(doc);
+      if (!hosted) head(doc); // a hosted page leaves the document's head to its host
       next = doc.body;
     } else {
       next = fragment(html);
     }
     listenIn(html);
-    children(document.body, next);
-    bindIn(document.body, html);
+    children(base(), next);
+    bindIn(base(), html);
   }
 
   // head takes a page's title, and the elements of its head the document
@@ -450,11 +462,11 @@
     }
   }
 
-  const byID = (id) => id === "c0" ? document.body : document.querySelector('[data-vk-id="' + id + '"]');
+  const byID = (id) => id === "c0" ? base() : document.querySelector('[data-vk-id="' + id + '"]');
 
   // apply morphs an instance into its new HTML and returns its element.
   function apply(u) {
-    if (u.id === "c0") return page(u.html), document.body;
+    if (u.id === "c0") return page(u.html), base();
     return quiet(() => applyIn(u));
   }
 
@@ -2251,11 +2263,11 @@
         } else script = true;
       });
       r.addedNodes.forEach((n) => {
-        if (t === document.body) foreign.add(n);
+        if (t === base()) foreign.add(n);
         if (!homes.has(n)) script = true;
         if (n.nodeType === 1 && !homes.has(n) && !placed.has(n)) added.add(n);
       });
-      if (script && t !== document.body && placed.has(t) && !ownedKids.has(t)) {
+      if (script && t !== base() && placed.has(t) && !ownedKids.has(t)) {
         if (!kids.has(t)) kids.set(t, []);
         kids.get(t).push(r);
       }
@@ -2789,14 +2801,14 @@
     const runs = scopedRuns;
     fastEls = [];
     fastRows = new Map();
-    if (p.doc) head(p.doc);
+    if (p.doc && !hosted) head(p.doc);
     listenIn(p.html);
-    try { children(document.body, p.next); } finally { unreached.clear(); loopWatch.takeRecords(); }
-    bindIn(document.body, p.html + (p.bind ? " data-vk-b" : ""), fastRows);
-    if (scopedRuns !== runs && window.__vkVerify) verify("c0", document.body, () => {
+    try { children(base(), p.next); } finally { unreached.clear(); loopWatch.takeRecords(); }
+    bindIn(base(), p.html + (p.bind ? " data-vk-b" : ""), fastRows);
+    if (scopedRuns !== runs && window.__vkVerify) verify("c0", base(), () => {
       const html = trees.html("c0");
-      children(document.body, parse(html).next);
-      bindIn(document.body, html);
+      children(base(), parse(html).next);
+      bindIn(base(), html);
     });
   }
 
@@ -3396,7 +3408,7 @@
     const into = p.into || [];
     const mine = into.filter((t) => t.vkPush === p.seq);
     mine.forEach((t) => { if (t.vkPush === p.seq) delete t.vkPush; t.removeAttribute("aria-busy"); });
-    const at = el && el.isConnected ? el : p.root && byID(p.root) || document.body;
+    const at = el && el.isConnected ? el : p.root && byID(p.root) || base();
     const was = loadError;
     loadError = error ? String(msg || "the push failed") : null;
     const wasResult = loadResult;
@@ -5746,6 +5758,7 @@
     unpreview();
     const u = httpURL(href);
     if (!u) return fail("live: refused to load a URL that isn't http or https");
+    if (hostOpts && hostOpts.visit && u.origin === location.origin) return hostOpts.visit(u.href, { replace: !!replace });
     if (u.hash && u.href === location.href) return location.reload(); // assigning it would only scroll to the #hash
     replace ? location.replace(u.href) : location.assign(u.href);
   }
@@ -5816,6 +5829,13 @@
       return Promise.reject(new Error(msg));
     }
     const at = u.pathname + u.search, again = !!(pop || replace);
+    if (hostOpts && hostOpts.visit && u.origin === location.origin) {
+      if (!patch && at !== here && !leaving && !confirmLeave()) {
+        return Promise.reject(Object.assign(new Error("live: the visitor stayed, the form's changes not saved"), { name: "AbortError" }));
+      }
+      hostOpts.visit(u.href, { replace: !!replace, patch: !!patch });
+      return Promise.resolve({ url: u.href, patch: !!patch });
+    }
     if (!pop && !patch && at !== here && !leaving && !confirmLeave()) {
       return Promise.reject(Object.assign(new Error("live: the visitor stayed, the form's changes not saved"), { name: "AbortError" }));
     }
@@ -5885,8 +5905,8 @@
   const partFailed = '<span role="alert">This part couldn&#39;t load.</span>';
   function partIDs() {
     const ids = [];
-    if (!document.body) return ids;
-    const w = document.createTreeWalker(document.body, 128); // comments
+    if (!base()) return ids;
+    const w = document.createTreeWalker(base(), 128); // comments
     let n;
     while ((n = w.nextNode())) if (n.data.startsWith("vk-part:")) ids.push(n.data.slice(8));
     return ids;
@@ -5943,7 +5963,7 @@
   // placePart moves a part into the place its comments hold for it.
   function placePart(id, html) { return quiet(() => placePartIn(id, html)); }
   function placePartIn(id, html) {
-    const w = document.createTreeWalker(document.body, 128); // comments
+    const w = document.createTreeWalker(base(), 128); // comments
     let s = null, n, x;
     while ((n = w.nextNode())) if (n.data === "vk-part:" + id) { s = n; break; }
     if (!s) return;
@@ -6441,25 +6461,71 @@
   document.addEventListener("vk:patched", watchSeen);
 
   window.vuka = { connect, tree, register, push, emit: emitIsland, states, client, helper: (name, fn) => { helpers.set(name, fn); }, navigate, run: (el, ops, e) => run(el, ops, e || null), state: () => document.documentElement.getAttribute("data-vk-state") };
-  if (watch) {
-    // what follows this script in the body, scripts put there before it
-    // ran: the text nodes too, a teleport's anchors its owner removes by
-    for (let n = script.parentNode === document.body ? script.nextSibling : null; n; n = n.nextSibling) foreign.add(n);
-    watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true });
+  const observe = (el) => { if (watch) watch.observe(el, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true }); };
+  // scanIn binds the page that is in root now.
+  function scanIn(root, html) {
+    listenIn(html);
+    bindIn(root, html);
+    markActive();
+    awaitsIn();
+    clientTables();
+    watchViewport();
+    watchShown();
+    // the islands mounted before this ran read their states now
+    if (window.vukaComponents && window.vukaComponents.statesReady) window.vukaComponents.statesReady();
   }
-  const partsToken = script && script.getAttribute ? script.getAttribute("data-vk-parts") : null;
-  if (document.readyState === "complete") loadParts(partsToken);
-  else window.addEventListener("load", () => { if (!partsIn) loadParts(partsToken); }, { once: true });
-  const page0 = document.documentElement.outerHTML;
-  listenIn(page0);
-  bindIn(document.body, page0);
-  markActive();
-  awaitsIn();
-  clientTables();
-  watchViewport();
-  watchShown();
-  // the islands mounted before this ran read their states now
-  if (window.vukaComponents && window.vukaComponents.statesReady) window.vukaComponents.statesReady();
+  if (hosted) {
+    // attach starts the page whose markup is in el: o.token its session
+    // (none: a page with no live parts), o.parts its parts' token, o.visit(href,
+    // {replace, patch}) the host's move to another URL, o.reload() a fresh
+    // render of this page when its session is gone.
+    window.vuka.attach = (el, o) => {
+      window.vuka.detach();
+      o = o || {};
+      hostEl = el;
+      hostOpts = o;
+      token = o.token || "";
+      live = !!token;
+      here = location.pathname + location.search;
+      joinedOnce = false;
+      observe(el);
+      scanIn(el, el.innerHTML);
+      loadParts(o.parts || null);
+      if (live) connect();
+    };
+    window.vuka.detach = () => {
+      if (!hostEl) return;
+      clearTimeout(timer);
+      if (watch) watch.disconnect();
+      const s = ws;
+      ws = null;
+      if (s) {
+        s.onopen = s.onmessage = s.onclose = null;
+        try { s.close(1000); } catch (_) {}
+      }
+      joined = false;
+      live = false;
+      supersede();
+      connLost();
+      stopParts();
+      removed.length = 0;
+      seenAsked.clear();
+      for (const t of Array.from(teleported)) { teleported.delete(t); leave(t); t.remove(); }
+      hostEl = hostOpts = null;
+      state("closed");
+    };
+  } else {
+    if (watch) {
+      // what follows this script in the body, scripts put there before it
+      // ran: the text nodes too, a teleport's anchors its owner removes by
+      for (let n = script.parentNode === document.body ? script.nextSibling : null; n; n = n.nextSibling) foreign.add(n);
+      observe(document.body);
+    }
+    const partsToken = script && script.getAttribute ? script.getAttribute("data-vk-parts") : null;
+    if (document.readyState === "complete") loadParts(partsToken);
+    else window.addEventListener("load", () => { if (!partsIn) loadParts(partsToken); }, { once: true });
+    scanIn(document.body, document.documentElement.outerHTML);
+  }
   // A link moves over the connection, or in place over HTTP on a page that
   // isn't live; data-vk-replace (VukaLink's replace) also takes the place of
   // the current history entry when it loads. data-vk-reload leaves the
@@ -6467,7 +6533,7 @@
   document.addEventListener("click", (e) => {
     const t = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
     const a = t && t.closest("a[data-vk-link]"), href = a && a.getAttribute("href");
-    const taken = joined || !live && build;
+    const taken = joined || !live && build || !!(hostOpts && hostOpts.visit);
     if (!href || !taken && !a.hasAttribute("data-vk-replace") || a.hasAttribute("data-vk-reload") || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey ||
       /^(?!_self$)./.test(a.getAttribute("target") || "") || a.hasAttribute("download")) return;
     const u = new URL(href, location.href);
@@ -6475,6 +6541,11 @@
     e.preventDefault();
     move(u.href, a.getAttribute("data-vk-link") === "patch", null, a.hasAttribute("data-vk-replace"));
   });
+  window.addEventListener("online", () => { if (live && !ws) { attempt = 0; connect(); } });
+  document.addEventListener("visibilitychange", () => {
+    if (live && sleeping && document.visibilityState !== "hidden" && !ws) { sleeping = false; attempt = 0; connect(); }
+  });
+  if (hosted) return; // the host owns the URL, history and scroll
   if (!live && !build) return;
   history.replaceState({ ...history.state, vk: pageID }, "");
   window.addEventListener("popstate", (e) => {
@@ -6484,9 +6555,5 @@
     move(location.href, st.vk === pageID, st);
   });
   window.addEventListener("scroll", () => { clearTimeout(saving); saving = setTimeout(save, 200); }, { passive: true });
-  window.addEventListener("online", () => { if (live && !ws) { attempt = 0; connect(); } });
-  document.addEventListener("visibilitychange", () => {
-    if (live && sleeping && document.visibilityState !== "hidden" && !ws) { sleeping = false; attempt = 0; connect(); }
-  });
   if (live) connect();
 })();
