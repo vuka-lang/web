@@ -43,7 +43,7 @@ type Config struct {
 	// Host answers the engine's calls. Its optional interfaces are
 	// detected: a host.UpdateBridge gets the update call (a navigation
 	// within a route keeps the instance), a host.GuardBridge the guard
-	// call, a host.ContextBridge the context call, a host.ChangeBridge
+	// call, a host.ContextBridge the context call, a host.CanBridge the can call, a host.ChangeBridge
 	// the change call, a host.LoadBridge the load call, a
 	// host.RequestBridge the request call, a host.UserLoader load_user.
 	//
@@ -211,6 +211,8 @@ func capsOf(h host.HostBridge, extra []string) []string {
 	add(hostproto.CapEndpoints, ok)
 	_, ok = h.(host.UserLoader)
 	add(hostproto.CapIdentity, ok)
+	_, ok = h.(host.CanBridge)
+	add(hostproto.CapCan, ok)
 	for _, c := range extra {
 		if !slices.Contains(caps, c) {
 			caps = append(caps, c)
