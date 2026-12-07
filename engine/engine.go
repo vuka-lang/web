@@ -213,6 +213,8 @@ func capsOf(h host.HostBridge, extra []string) []string {
 	add(hostproto.CapIdentity, ok)
 	_, ok = h.(host.CanBridge)
 	add(hostproto.CapCan, ok)
+	_, ok = h.(host.CallBridge)
+	add(hostproto.CapCall, ok)
 	for _, c := range extra {
 		if !slices.Contains(caps, c) {
 			caps = append(caps, c)
