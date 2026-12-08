@@ -1088,7 +1088,7 @@ func newApp(m *host.Manifest, b host.HostBridge, lim *limits, opts ...web.Option
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(m, pageTitle(ctx, m, c, r), tag, head...), nil
+			return document(m, pageTitle(ctx, b, m, c, r), tag, head...), nil
 		}, web.RouteName(r.Name)) // routes.go
 	}
 	registerEndpoints(app, m, b, lim)

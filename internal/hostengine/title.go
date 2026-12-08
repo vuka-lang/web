@@ -15,9 +15,10 @@ import (
 // a title is titled with its route's "title", else the app's name.
 
 // pageTitle is the title of the page of c, on route r, whose URL ctx
-// carries.
-func pageTitle(ctx context.Context, m *host.Manifest, c *host.Component, r host.Route) string {
-	if t, _ := c.PageInfo(ctx); t != "" {
+// carries: its Title method when the host has one, called before the mount
+// with the URL's fields, as a Go page's is.
+func pageTitle(ctx context.Context, b host.HostBridge, m *host.Manifest, c *host.Component, r host.Route) string {
+	if t, _ := c.PageInfoWith(ctx, b); t != "" {
 		return t
 	}
 	return titleOf(m, r)
