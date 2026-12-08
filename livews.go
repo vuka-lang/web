@@ -208,10 +208,12 @@ type hub struct {
 	streams  sync.Map                   // the event-stream connections, by id (livesse.go)
 	onShared func(name string, msg any) // a broadcast to a shared component, by its type's name
 
-	joinTimeout, idleTimeout, checkEvery, trimAfter time.Duration
-	maxConns, maxPerIP, maxPerTok                   int
+	joinTimeout, idleTimeout, checkEvery, trimAfter, hibernateAfter time.Duration
+	maxConns, maxPerIP, maxPerTok                                   int
 
 	published, delivered atomic.Uint64 // deliver's messages and the connections handed them (obshook.go)
+	sleeping             atomic.Int64  // the pages asleep (livesleep.go)
+	sleepN               sleepStats
 }
 
 type hubShard struct {
@@ -564,12 +566,15 @@ func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request
 	defer l.teardown()
 	// Nothing but the select lives in this frame: a page sitting idle parks
 	// here, in a small stack the collector can shrink to fit.
-	var checks, trim <-chan time.Time
+	var checks, trim, hib <-chan time.Time
 	if l.checkTimer != nil {
 		checks = l.checkTimer.C
 	}
 	if l.trim != nil {
 		trim = l.trim.C
+	}
+	if l.hib != nil {
+		hib = l.hib.C
 	}
 	for {
 		select {
@@ -578,6 +583,8 @@ func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request
 			return
 		case <-trim:
 			l.trimNow()
+		case <-hib:
+			l.sleepNow()
 		case <-l.c.in.ready:
 			if !l.message() {
 				return
@@ -632,6 +639,9 @@ func (a *App) openLoop(parent context.Context, ws liveTransport, r *http.Request
 	if d := a.hub.trimAfter; d > 0 {
 		l.trim = time.NewTimer(d)
 	}
+	if d := a.hub.hibernateAfter; d > 0 {
+		l.hib = time.NewTimer(d)
+	}
 	return l
 }
 
@@ -645,8 +655,12 @@ func (l *loop) teardown() {
 	if l.trim != nil {
 		l.trim.Stop()
 	}
+	if l.hib != nil {
+		l.hib.Stop()
+	}
 	c := l.c
 	c.clearAhead()
+	c.endSleep()
 	if c.s != nil {
 		c.s.Close()
 	}
@@ -682,22 +696,25 @@ func (c *conn) readLoop(ctx context.Context, cancel context.CancelFunc) {
 // run is a select over them and holds nothing else, so that a page sitting
 // idle parks in a small frame and its stack can shrink to match.
 type loop struct {
-	a                *App
-	c                *conn
-	ws               liveTransport
-	ctx              context.Context
-	cancel           context.CancelFunc
-	release          func()
-	unbind           func()
-	deadline         *time.Timer // the join's, then the page's idle one
-	ping             *time.Ticker
-	checkTimer, trim *time.Timer // nil when off
+	a                     *App
+	c                     *conn
+	ws                    liveTransport
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	release               func()
+	unbind                func()
+	deadline              *time.Timer // the join's, then the page's idle one
+	ping                  *time.Ticker
+	checkTimer, trim, hib *time.Timer // nil when off
 }
 
 // active notes that the page sent or received something: it isn't idle.
 func (l *loop) active() {
 	if l.trim != nil {
 		l.trim.Reset(l.a.hub.trimAfter)
+	}
+	if l.hib != nil {
+		l.hib.Reset(l.a.hub.hibernateAfter)
 	}
 }
 
@@ -817,6 +834,11 @@ func (c *conn) handle(ctx context.Context, data []byte) bool {
 		c.write(ctx, live.ServerMessage{Type: live.Error, Error: "live: bad message"})
 		return true
 	}
+	if m.Type != live.Join && !c.wakeUp() {
+		c.noteClose(closeReload, "live: the page must load again", "the page asleep failed to wake")
+		c.closeConn(closeReload, "live: the page must load again")
+		return false
+	}
 	if c.tb != nil {
 		defer c.record(m.ClientMessage, data)()
 	}
@@ -825,6 +847,7 @@ func (c *conn) handle(ctx context.Context, data []byte) bool {
 		c.clearAhead() // made against the session the join replaces
 		if c.s != nil {
 			c.endLoads() // the page the join replaces is gone with it
+			c.endSleep()
 			c.s.Close()
 			c.s = nil
 		}
@@ -1659,6 +1682,14 @@ func (c *conn) drain(ctx context.Context) bool {
 	c.mu.Unlock()
 	if c.s == nil || len(batch) == 0 {
 		return true
+	}
+	if !c.wakeInGate(ctx) {
+		for _, d := range batch {
+			d.share.done()
+		}
+		c.noteClose(closeReload, "live: the page must load again", "the page asleep failed to wake")
+		c.closeConn(closeReload, "live: the page must load again")
+		return false
 	}
 	for i := 0; i < len(batch); {
 		switch d := batch[i].msg.(type) {

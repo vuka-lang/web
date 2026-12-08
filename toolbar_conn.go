@@ -173,3 +173,10 @@ func closeConsequence(code websocket.StatusCode) string {
 	}
 	return "the browser reconnects"
 }
+
+// noteSleep records a page falling asleep, waking, or staying awake.
+func (c *conn) noteSleep(what, detail string) {
+	if c.tb != nil {
+		c.noteConn("sleep", 0, "the page "+what, detail)
+	}
+}

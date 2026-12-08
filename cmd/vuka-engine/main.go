@@ -51,6 +51,7 @@ func run(args []string) int {
 	fs.StringVar(&cfg.Health, "health", "", "the `path` of the health endpoint, or off (default the app's [server] health, else /healthz)")
 	fs.StringVar(&cfg.Metrics, "metrics", "", "where Prometheus metrics are served: a `path` of the app's port, an address of their own (\":9100\"), or off (default the app's [server] metrics, else off)")
 	fs.StringVar(&cfg.RateLimit, "ratelimit", "", "the app-wide rate limit per client: `rate`[+burst][/window] (600, 600+50, 600+50/1m), or off (default the app's [server.ratelimit], else none)")
+	fs.DurationVar(&cfg.HibernateAfter, "hibernate-after", 0, "put a live page that sends and receives nothing for this `duration` to sleep: its state is kept as JSON, the session let go, and the host asked nothing until the page's next event or broadcast (default off)")
 	showVersion := fs.Bool("version", false, "print the engine's version (the web module's it was built from) and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2

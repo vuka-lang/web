@@ -84,6 +84,11 @@ type Config struct {
 	// program routes POSTs on its page URLs to Handler; the request's
 	// context (its session, its sign-in) is the event's.
 	HTTPEvents bool
+	// HibernateAfter puts a live page that sends and receives nothing for this
+	// long to sleep: its components' JSON state is kept and the session let
+	// go, and the host is asked nothing until the page's next event, broadcast
+	// or navigation wakes it. 0 keeps every page awake.
+	HibernateAfter time.Duration
 	// Relay is the Redis URL that fans broadcasts out across replicas;
 	// empty runs one replica, in memory.
 	Relay string
@@ -154,6 +159,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		DBDialect:       cfg.DBDialect,
 		Sessions:        sessionsOf(cfg.Sessions),
 		HTTPEvents:      cfg.HTTPEvents,
+		HibernateAfter:  cfg.HibernateAfter,
 		Relay:           cfg.Relay,
 		Log:             cfg.Log,
 		ShutdownTimeout: cfg.ShutdownTimeout,

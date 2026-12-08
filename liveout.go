@@ -28,6 +28,13 @@ type outbox struct {
 	idleCh chan struct{} // closed when the writer ends
 }
 
+// busy reports whether frames are queued or being written.
+func (o *outbox) busy() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.run || len(o.q) > 0
+}
+
 func (o *outbox) isDead() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()

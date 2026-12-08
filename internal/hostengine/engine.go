@@ -99,6 +99,11 @@ type Config struct {
 	// (web.LiveEvents), through the program's routing and middleware; the
 	// pushes still come down an event stream.
 	HTTPEvents bool
+	// HibernateAfter puts a live page that sends and receives nothing for
+	// this long to sleep (web.LiveHibernateAfter): its components' JSON state
+	// is kept, the session let go, and the host asked nothing until the page
+	// wakes. 0 keeps every page awake.
+	HibernateAfter time.Duration
 	// CallTimeout is the app's [server] call_timeout (calltimeout.go)
 	// when set here — the flag: a duration, or "off" — else its
 	// configuration's: how long one host call may run before it fails
@@ -933,6 +938,9 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	opts = append(opts, srvOpts...)
 	if e.cfg.HTTPEvents {
 		opts = append(opts, web.LiveEvents())
+	}
+	if e.cfg.HibernateAfter > 0 {
+		opts = append(opts, web.LiveHibernateAfter(e.cfg.HibernateAfter))
 	}
 	sts := newStreams(caps.Stream, rawMaxBody(e.cfg, hosted(m, caps)), e.logf) // streams.go
 	e.streams.Store(sts)
