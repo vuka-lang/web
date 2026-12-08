@@ -327,6 +327,9 @@ var (
 
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
 	var res host.MountResult
+	if !b.Caps.Signals {
+		req.Signals = nil
+	}
 	err := b.C.Call(ctx, "mount", req, &res)
 	if !b.Caps.Signals {
 		res.Signals = nil

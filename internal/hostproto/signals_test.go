@@ -43,11 +43,11 @@ func TestSignalsCapGatesTheirCarriage(t *testing.T) {
 			}
 			res = append(res, r)
 		}
-		m, err := b.Mount(context.Background(), host.MountRequest{})
+		m, err := b.Mount(context.Background(), host.MountRequest{Signals: sigs})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i, p := range c.params[:5] {
+		for i, p := range c.params {
 			if _, sent := p["signals"]; sent != declared {
 				t.Errorf("declared=%v: call %d carried signals: %v", declared, i, sent)
 			}
