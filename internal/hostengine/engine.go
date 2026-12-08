@@ -1083,6 +1083,9 @@ func newApp(m *host.Manifest, b host.HostBridge, lim *limits, opts ...web.Option
 			if err := guardPage(ctx, ha, r.Path); err != nil {
 				return nil, err
 			}
+			if c.IsStatic() { // a document: no instance kept, no runtime (live: false)
+				return document(m, pageTitle(ctx, b, m, c, r), ha.Tag(r.Path).Static(), head...), nil
+			}
 			tag := &ui.ComponentNode{Site: site, Props: ha.Tag(r.Path), Routed: true}
 			if u := ui.PageURL(ctx); updates && u != nil {
 				_, params, _ := ha.Match(u.Path)
