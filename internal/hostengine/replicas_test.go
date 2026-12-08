@@ -290,16 +290,16 @@ func TestReplicasLiveKey(t *testing.T) {
 func TestReplicasPresence(t *testing.T) {
 	a, b := startReplica(t, "a", relayURL(t)), startReplica(t, "b", relayURL(t))
 	wsA, htmlA := join(t, a.base, "/room?who=ada")
-	if !strings.Contains(htmlA, `<li>ada</li>`) {
+	if !strings.Contains(htmlA, `<li data-vk-key="ada">ada</li>`) {
 		t.Fatalf("ada's room: %s", htmlA)
 	}
 	wsB, htmlB := join(t, b.base, "/room?who=bob")
 	// bob's engine lists ada once it heard of her: at once, or with the
 	// patch of the statement that follows
-	if !strings.Contains(htmlB, `<li>ada</li><li>bob</li>`) {
-		waitPatch(t, wsB, `<li>ada</li><li>bob</li>`)
+	if !strings.Contains(htmlB, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li>`) {
+		waitPatch(t, wsB, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li>`)
 	}
-	waitPatch(t, wsA, `<li>ada</li><li>bob</li>`)
+	waitPatch(t, wsA, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li>`)
 	// the diff reached ada's host as an info call, as a local one does
 	waitFor(t, "a's host told of bob", func() bool {
 		a.host.mu.Lock()
@@ -313,7 +313,7 @@ func TestReplicasPresence(t *testing.T) {
 	})
 	// bob leaves: ada's list drops him
 	wsB.Close(websocket.StatusNormalClosure, "")
-	waitPatch(t, wsA, `class="online"><li>ada</li></ul>`)
+	waitPatch(t, wsA, `class="online"><li data-vk-key="ada">ada</li></ul>`)
 }
 
 // An engine that stops says so: the other drops its members at once.
@@ -325,12 +325,12 @@ func TestReplicasPresenceBye(t *testing.T) {
 		map[string]any{"manifest": json.RawMessage(replicaManifest), "caps": replicaCaps})
 	wsA, _ := join(t, a.base, "/room?who=ada")
 	join(t, baseB, "/room?who=bob")
-	waitPatch(t, wsA, `<li>ada</li><li>bob</li>`)
+	waitPatch(t, wsA, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li>`)
 	if err := hcB.Call(context.Background(), "stop", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	<-doneB
-	waitPatch(t, wsA, `class="online"><li>ada</li></ul>`)
+	waitPatch(t, wsA, `class="online"><li data-vk-key="ada">ada</li></ul>`)
 }
 
 // An engine not heard from for presenceTTL leaves with its members.
@@ -346,8 +346,8 @@ func TestReplicasPresenceExpiry(t *testing.T) {
 	b, _ := json.Marshal(<-r.queue)
 	bus, _ := memBuses.Load(relayURL(t))
 	bus.(*memBus).publish(context.Background(), b)
-	waitPatch(t, wsA, `<li>ada</li><li>zed</li>`)
-	waitPatch(t, wsA, `class="online"><li>ada</li></ul>`)
+	waitPatch(t, wsA, `<li data-vk-key="ada">ada</li><li data-vk-key="zed">zed</li>`)
+	waitPatch(t, wsA, `class="online"><li data-vk-key="ada">ada</li></ul>`)
 }
 
 // cache_purge on one engine drops the other's page cache entries tagged
