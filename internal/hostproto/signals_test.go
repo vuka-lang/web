@@ -31,10 +31,16 @@ func TestSignalsCapGatesTheirCarriage(t *testing.T) {
 		sigs := map[string]any{"open": false}
 		var res []host.StateResult
 		for _, call := range []func() (host.StateResult, error){
-			func() (host.StateResult, error) { return b.Event(context.Background(), host.EventRequest{Signals: sigs}) },
+			func() (host.StateResult, error) {
+				return b.Event(context.Background(), host.EventRequest{Signals: sigs})
+			},
 			func() (host.StateResult, error) { return b.Info(context.Background(), host.InfoRequest{Signals: sigs}) },
-			func() (host.StateResult, error) { return b.Update(context.Background(), host.UpdateRequest{Signals: sigs}) },
-			func() (host.StateResult, error) { return b.Change(context.Background(), host.ChangeRequest{Signals: sigs}) },
+			func() (host.StateResult, error) {
+				return b.Update(context.Background(), host.UpdateRequest{Signals: sigs})
+			},
+			func() (host.StateResult, error) {
+				return b.Change(context.Background(), host.ChangeRequest{Signals: sigs})
+			},
 			func() (host.StateResult, error) { return b.Load(context.Background(), host.LoadRequest{Signals: sigs}) },
 		} {
 			r, err := call()
