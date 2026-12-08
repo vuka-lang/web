@@ -359,6 +359,11 @@ func CSRFContext(ctx context.Context) (CSRFVars, error) {
 		ui.ViewerRead(ctx, "CSRFContext")
 		return CSRFVars{}, errors.New("web: CSRFContext: no request here")
 	}
+	if fn := rq.app.liveCSRF; fn != nil {
+		// a framework that guards POSTs itself (LiveCSRF): its token is the
+		// one a plain form of the page must carry, as the runtime's does
+		return CSRFVars{CSRFToken: fn(rq.r)}, nil
+	}
 	return CSRFVars{CSRFToken: rq.app.csrfToken(rq, true)}, nil
 }
 
