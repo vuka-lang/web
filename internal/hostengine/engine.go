@@ -930,6 +930,7 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	opts = append(opts, storeOptions(e.store, e.rep)...)
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
+		opts = append(opts, web.WithToolbar())
 	}
 	if !caps.Update {
 		bridge = v0{bridge}
@@ -1087,7 +1088,7 @@ func newApp(m *host.Manifest, b host.HostBridge, lim *limits, opts ...web.Option
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(m, pageTitle(ctx, m, c, r), tag, head...), nil
+			return document(m, pageTitle(ctx, b, m, c, r), tag, head...), nil
 		}, web.RouteName(r.Name)) // routes.go
 	}
 	registerEndpoints(app, m, b, lim)

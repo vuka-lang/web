@@ -2,6 +2,7 @@ package viewtest
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -42,6 +43,13 @@ func EventStream() Option { return func(o *options) { o.stream = true } }
 // browser and the server close as the test ends.
 func Browse(t testing.TB, app *web.App, path string, opts ...Option) *Browser {
 	t.Helper()
+	return BrowseHandler(t, app.Handler(), path, opts...)
+}
+
+// BrowseHandler is Browse for any http.Handler serving live pages (see
+// OpenHandler).
+func BrowseHandler(t testing.TB, h http.Handler, path string, opts ...Option) *Browser {
+	t.Helper()
 	var o options
 	for _, f := range opts {
 		f(&o)
@@ -49,7 +57,7 @@ func Browse(t testing.TB, app *web.App, path string, opts ...Option) *Browser {
 	if o.plain {
 		t.Fatalf("viewtest: Plain applies to Mount, not Browse")
 	}
-	srv := httptest.NewServer(app.Handler())
+	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close) // after Chrome closes: a page on the event stream holds a request open
 	b := &Browser{t: t, b: chrome.Launch(t), base: srv.URL}
 	if o.stream {

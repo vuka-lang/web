@@ -84,6 +84,13 @@ func Plain() Option { return func(o *options) { o.plain = true } }
 // pointer, *pages.Join), with a fresh visitor.
 func Mount[T any](t testing.TB, app *web.App, path string, opts ...Option) *Page[T] {
 	t.Helper()
+	return MountHandler[T](t, app.Handler(), path, opts...)
+}
+
+// MountHandler is Mount for any http.Handler serving the page (see
+// OpenHandler).
+func MountHandler[T any](t testing.TB, h http.Handler, path string, opts ...Option) *Page[T] {
+	t.Helper()
 	var o options
 	for _, f := range opts {
 		f(&o)
@@ -95,7 +102,7 @@ func Mount[T any](t testing.TB, app *web.App, path string, opts ...Option) *Page
 	if rt := reflect.TypeFor[T](); rt.Kind() == reflect.Pointer {
 		p.Page = reflect.New(rt.Elem()).Interface().(T)
 	}
-	p.srv = httptest.NewServer(app.Handler())
+	p.srv = httptest.NewServer(h)
 	t.Cleanup(p.srv.Close)
 	jar, _ := cookiejar.New(nil)
 	p.client = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
