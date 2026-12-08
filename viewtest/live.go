@@ -71,7 +71,15 @@ type fill struct {
 // To test as a signed-in user, build app with auth/authtest's As.
 func Open(t testing.TB, app *web.App, path string) *Live {
 	t.Helper()
-	srv := httptest.NewServer(app.Handler())
+	return OpenHandler(t, app.Handler(), path)
+}
+
+// OpenHandler is Open for a handler that isn't a web.App: a host app's
+// router serving pages of an embedded engine, or any http.Handler serving
+// live pages. Everything Open does, it does against h.
+func OpenHandler(t testing.TB, h http.Handler, path string) *Live {
+	t.Helper()
+	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
 	l := &Live{t: t, srv: srv, client: &http.Client{Jar: jar}}

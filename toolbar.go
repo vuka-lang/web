@@ -67,13 +67,22 @@ var toolbarInTests bool
 // NoToolbar turns the development toolbar off.
 func NoToolbar() Option { return OptionFunc(func(a *App) { a.noToolbar = true }) }
 
+// WithToolbar turns the development toolbar on for an app that isn't run
+// in development by VUKA_ENV: a host program that embeds the engine and
+// has its own development switch (vuka.Dev). It still never shows in a
+// release build (-tags vuka_release).
+func WithToolbar() Option { return OptionFunc(func(a *App) { a.forceToolbar = true }) }
+
 // Toolbar reports whether the app shows the development toolbar: for a
 // library feeding it (NoteStatement) only then.
 func (a *App) Toolbar() bool { return a.tb != nil }
 
 func (a *App) newToolbar() *toolbar {
 	dir := os.Getenv(DevDirEnv)
-	if !toolbarLinked || a.noToolbar || !a.dev && dir == "" || testing.Testing() && dir == "" && !toolbarInTests {
+	if !toolbarLinked || a.noToolbar {
+		return nil
+	}
+	if !a.forceToolbar && (!a.dev && dir == "" || testing.Testing() && dir == "" && !toolbarInTests) {
 		return nil
 	}
 	return &toolbar{byID: map[string]*tbEntry{}, dir: dir}

@@ -96,10 +96,11 @@ type App struct {
 	devTools bool      // Dev: development, with Tailwind and Vite, where the process runs in it
 	tools    *devTools // nil: none to run
 
-	tb        *toolbar   // nil: no development toolbar
-	devSock   *devSocket // nil: nothing to tell a development page
-	noToolbar bool
-	noUpdate  sync.Map // the routes a patch link was warned about (warnNoUpdate)
+	tb           *toolbar   // nil: no development toolbar
+	devSock      *devSocket // nil: nothing to tell a development page
+	noToolbar    bool
+	forceToolbar bool     // WithToolbar: the toolbar without VUKA_ENV=development
+	noUpdate     sync.Map // the routes a patch link was warned about (warnNoUpdate)
 	// graphqlPath is web.GraphQL's path, for the toolbar's GraphiQL panel.
 	graphqlPath string
 

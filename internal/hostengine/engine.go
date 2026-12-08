@@ -930,6 +930,7 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	opts = append(opts, storeOptions(e.store, e.rep)...)
 	if e.cfg.Dev {
 		bridge = logged{bridge, e.logf}
+		opts = append(opts, web.WithToolbar())
 	}
 	if !caps.Update {
 		bridge = v0{bridge}
