@@ -44,7 +44,7 @@ func (r RefHost) Start(ctx context.Context, dir, addr string, dev bool) (Running
 	if err := json.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("app.json: %v", err)
 	}
-	h := &refHost{app: app, dir: dir, dev: dev, store: map[string]any{}, out: &output{}, tamper: r.tamper}
+	h := &refHost{app: app, dir: dir, dev: dev, store: map[string]any{}, out: &output{}, tamper: r.tamper, engUp: make(chan struct{}), confUp: make(chan struct{})}
 	for k, v := range app.Store {
 		h.store[k] = clone(v)
 	}
@@ -106,7 +106,7 @@ func (r RefHost) Start(ctx context.Context, dir, addr string, dev bool) (Running
 	}
 	ln.Close()
 	h.conn = hostproto.New(conn, h.serve)
-	h.eng = h.conn
+	h.attachEngine(h.conn)
 	run.conn = h.conn
 	var ready map[string]any
 	if err := h.conn.Call(ctx, "ready", map[string]any{"manifest": manifest, "caps": refCaps}, &ready); err != nil {
@@ -115,7 +115,8 @@ func (r RefHost) Start(ctx context.Context, dir, addr string, dev bool) (Running
 		os.RemoveAll(sockDir)
 		return nil, fmt.Errorf("ready: %v\n%s", err, h.out.String())
 	}
-	h.config, _ = ready["config"].(map[string]any)
+	cfg, _ := ready["config"].(map[string]any)
+	h.attachConfig(cfg)
 	go func() {
 		err := <-engineDone
 		if err != nil {
@@ -171,12 +172,66 @@ type refHost struct {
 	dev    bool
 	tamper func(method string, p map[string]any, res any) any
 	conn   *hostproto.Conn
-	eng    engineCaller
-	config map[string]any
 	out    *output
 
 	mu    sync.Mutex
 	store map[string]any
+
+	// the engine and its config come after the engine has started, and its
+	// crons and streams call the host from then on: they wait for both
+	eng     engineCaller
+	config  map[string]any
+	engUp   chan struct{}
+	confUp  chan struct{}
+	engOnce sync.Once
+	cfgOnce sync.Once
+}
+
+// attachEngine is the engine the host calls back.
+func (h *refHost) attachEngine(e engineCaller) {
+	h.mu.Lock()
+	h.eng = e
+	h.mu.Unlock()
+	h.engOnce.Do(func() { close(h.engUp) })
+}
+
+// attachConfig is the config the engine answered ready with.
+func (h *refHost) attachConfig(c map[string]any) {
+	h.mu.Lock()
+	h.config = c
+	h.mu.Unlock()
+	h.cfgOnce.Do(func() { close(h.confUp) })
+}
+
+var errNoEngine = errors.New("conformance: the engine isn't attached")
+
+type noEngine struct{}
+
+func (noEngine) Call(context.Context, string, any, any) error { return errNoEngine }
+
+// engine is the attached engine, once it is: a call that comes before (a
+// cron firing as the engine starts) waits for it.
+func (h *refHost) engine() engineCaller {
+	select {
+	case <-h.engUp:
+	case <-time.After(20 * time.Second):
+		return noEngine{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.eng
+}
+
+// conf is the engine's config, waited for as engine is.
+func (h *refHost) conf() map[string]any {
+	select {
+	case <-h.confUp:
+	case <-time.After(20 * time.Second):
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.config
 }
 
 func (h *refHost) page(name string) (*conformance.Page, error) {
