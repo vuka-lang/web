@@ -10,6 +10,69 @@ import (
 // the loop is busy; beyond it the reader waits.
 const liveQueue = 64
 
+// msgQueue holds the client messages read and not handled yet. It costs
+// nothing while empty: a buffered channel of liveQueue messages would hold
+// 2.5 KB for every open page.
+type msgQueue struct {
+	mu    sync.Mutex
+	q     []clientMsg
+	ready chan struct{} // signalled when a message is queued
+	space chan struct{} // signalled when the loop takes one
+}
+
+func newMsgQueue() msgQueue {
+	return msgQueue{ready: make(chan struct{}, 1), space: make(chan struct{}, 1)}
+}
+
+// push queues m, waiting while liveQueue are queued already; false when ctx
+// ended first.
+func (m *msgQueue) push(ctx context.Context, msg clientMsg) bool {
+	for {
+		m.mu.Lock()
+		if len(m.q) < liveQueue {
+			m.q = append(m.q, msg)
+			m.mu.Unlock()
+			select {
+			case m.ready <- struct{}{}:
+			default:
+			}
+			return true
+		}
+		m.mu.Unlock()
+		select {
+		case <-m.space:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// pop takes the oldest message, and signals again while more are queued.
+func (m *msgQueue) pop() (msg clientMsg, ok bool) {
+	m.mu.Lock()
+	if len(m.q) == 0 {
+		m.mu.Unlock()
+		return msg, false
+	}
+	msg, m.q[0] = m.q[0], clientMsg{}
+	if m.q = m.q[1:]; len(m.q) == 0 {
+		m.q = nil
+	}
+	more := len(m.q) > 0
+	m.mu.Unlock()
+	select {
+	case m.space <- struct{}{}:
+	default:
+	}
+	if more {
+		select {
+		case m.ready <- struct{}{}:
+		default:
+		}
+	}
+	return msg, true
+}
+
 // clientMsg is a client message as the reader passed it on: leaves when it is
 // a navigate that leaves the page (conn.leaveEarly).
 type clientMsg struct {

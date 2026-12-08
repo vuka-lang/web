@@ -443,6 +443,7 @@ type conn struct {
 	mu     sync.Mutex
 	inbox  []delivery
 	wake   chan struct{}
+	in     msgQueue    // the client's messages the reader has read
 	ending atomic.Bool // CloseLive matched the page: it closes before anything else
 	out    outbox      // the frames waiting for its socket
 
@@ -552,15 +553,61 @@ func (a *App) serveLive(w http.ResponseWriter, r *http.Request) {
 // the context its own derives from. When detached, it runs on a goroutine of
 // its own, after the upgrade handler has returned.
 func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request, uri, tok string, release func(), detached bool) {
-	defer release()
-	defer ws.CloseNow()
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
+	l := a.openLoop(parent, ws, r, uri, tok, release)
+	if l == nil {
+		return
+	}
+	defer l.release()
+	defer l.ws.CloseNow()
+	defer l.cancel()
 	defer a.recoverSocket(ws, r, detached)
-	c := &conn{app: a, ws: ws, r: r, uri: uri, tok: tok, wake: make(chan struct{}, 1), out: outbox{space: make(chan struct{}, 1)}}
+	defer l.teardown()
+	// Nothing but the select lives in this frame: a page sitting idle parks
+	// here, in a small stack the collector can shrink to fit.
+	var checks, trim <-chan time.Time
+	if l.checkTimer != nil {
+		checks = l.checkTimer.C
+	}
+	if l.trim != nil {
+		trim = l.trim.C
+	}
+	for {
+		select {
+		case <-l.ctx.Done():
+			l.ws.CloseNow()
+			return
+		case <-trim:
+			l.trimNow()
+		case <-l.c.in.ready:
+			if !l.message() {
+				return
+			}
+		case <-l.deadline.C:
+			l.expire()
+			return
+		case <-checks:
+			if !l.check() {
+				return
+			}
+		case <-l.c.wake:
+			if !l.broadcast() {
+				return
+			}
+		case <-l.ping.C:
+			go l.pingBrowser()
+		}
+	}
+}
+
+// openLoop makes a connection's loop and registers it with the hub: nil when
+// the app is stopping. Its timers and registrations end in teardown.
+func (a *App) openLoop(parent context.Context, ws liveTransport, r *http.Request, uri, tok string, release func()) *loop {
+	ctx, cancel := context.WithCancel(parent)
+	c := &conn{app: a, ws: ws, r: r, uri: uri, tok: tok, wake: make(chan struct{}, 1), in: newMsgQueue(), out: outbox{space: make(chan struct{}, 1)}}
+	l := &loop{a: a, c: c, ws: ws, ctx: ctx, cancel: cancel, release: release}
 	if a.tb != nil {
 		if c.tb = a.tb.liveSink(r.URL.Query().Get("tb"), uri); c.tb != nil {
-			ctx = context.WithValue(ctx, tbKey{}, c.tb)
+			l.ctx = context.WithValue(ctx, tbKey{}, c.tb)
 			c.wire = newWireMirror(c.instanceType)
 		}
 	}
@@ -568,140 +615,182 @@ func (a *App) liveLoop(parent context.Context, ws liveTransport, r *http.Request
 	if !a.hub.add(c) {
 		c.noteClose(websocket.StatusGoingAway, "the server is shutting down", "the app is stopping")
 		ws.Close(websocket.StatusGoingAway, "the server is shutting down")
-		return
+		cancel()
+		ws.CloseNow()
+		release()
+		return nil
 	}
-	defer a.hub.remove(c)
-	defer bindConn(c)()
-	defer func() {
-		c.clearAhead()
-		if c.s != nil {
-			c.s.Close()
-		}
-		c.dropShared()
-		c.mu.Lock()
-		left := c.inbox
-		c.inbox = nil
-		c.mu.Unlock()
-		for _, d := range left {
-			d.share.done() // a group never waits for a connection that left
-		}
-	}()
+	l.unbind = bindConn(c)
 	// The reader keeps reading while the loop is busy, so a navigate that
 	// leaves the page is seen behind the events queued before it.
-	msgs := make(chan clientMsg, liveQueue)
-	go func() {
-		defer cancel()
-		for {
-			data, req, err := readMsg(ctx, ws)
-			if err != nil {
-				c.noteDrop(err)
-				return
-			}
-			leaves := c.leaveEarly(data)
+	go c.readLoop(l.ctx, cancel)
+	l.deadline = time.NewTimer(cmp.Or(a.hub.joinTimeout, defaultLiveJoinTimeout))
+	l.ping = time.NewTicker(pingEvery)
+	if d := a.hub.checkEvery; d > 0 && len(a.liveChecks) > 0 {
+		l.checkTimer = time.NewTimer(firstCheck(d))
+	}
+	if d := a.hub.trimAfter; d > 0 {
+		l.trim = time.NewTimer(d)
+	}
+	return l
+}
+
+// teardown ends what openLoop began, in the reverse order.
+func (l *loop) teardown() {
+	l.ping.Stop()
+	l.deadline.Stop()
+	if l.checkTimer != nil {
+		l.checkTimer.Stop()
+	}
+	if l.trim != nil {
+		l.trim.Stop()
+	}
+	c := l.c
+	c.clearAhead()
+	if c.s != nil {
+		c.s.Close()
+	}
+	c.dropShared()
+	c.mu.Lock()
+	left := c.inbox
+	c.inbox = nil
+	c.mu.Unlock()
+	for _, d := range left {
+		d.share.done() // a group never waits for a connection that left
+	}
+	l.unbind()
+	l.a.hub.remove(c)
+}
+
+// readLoop reads the socket's messages into the connection's queue until it
+// ends. It does no more than that, so its goroutine's stack stays small.
+func (c *conn) readLoop(ctx context.Context, cancel context.CancelFunc) {
+	defer cancel()
+	for {
+		data, req, err := readMsg(ctx, c.ws)
+		if err != nil {
+			c.noteDrop(err)
+			return
+		}
+		if !c.in.push(ctx, clientMsg{data, c.leaveEarly(data), req}) {
+			return
+		}
+	}
+}
+
+// loop is the state of a connection's loop: the timers its goroutine waits on.
+// run is a select over them and holds nothing else, so that a page sitting
+// idle parks in a small frame and its stack can shrink to match.
+type loop struct {
+	a                *App
+	c                *conn
+	ws               liveTransport
+	ctx              context.Context
+	cancel           context.CancelFunc
+	release          func()
+	unbind           func()
+	deadline         *time.Timer // the join's, then the page's idle one
+	ping             *time.Ticker
+	checkTimer, trim *time.Timer // nil when off
+}
+
+// active notes that the page sent or received something: it isn't idle.
+func (l *loop) active() {
+	if l.trim != nil {
+		l.trim.Reset(l.a.hub.trimAfter)
+	}
+}
+
+func (l *loop) trimNow() {
+	if s, ok := l.c.s.(interface{ Trim() }); ok {
+		s.Trim()
+	}
+}
+
+// message handles the next client message; false ends the connection.
+func (l *loop) message() bool {
+	c := l.c
+	msg, ok := c.in.pop()
+	if !ok {
+		return true
+	}
+	l.active()
+	if msg.leaves {
+		c.leaving.Add(-1) // served now: the renders before it are behind it
+	}
+	if c.ending.Load() {
+		c.noteClose(closeReload, "live: the page must load again", "CloseLive closed the page")
+		c.closeConn(closeReload, "live: the page must load again")
+		msg.req.refuse(http.StatusConflict)
+		return false
+	}
+	if msg.req != nil && !c.beginEvent(msg.req) {
+		c.noteClose(closeReload, "live: the page must load again", "an event's request is another visitor's than the page's join")
+		c.closeConn(closeReload, "live: the page must load again")
+		msg.req.refuse(http.StatusConflict)
+		return false
+	}
+	ok = c.handle(l.ctx, msg.data)
+	c.endEvent(msg.req)
+	if !ok || c.out.isDead() {
+		return false
+	}
+	if c.s != nil {
+		if !l.deadline.Stop() {
 			select {
-			case msgs <- clientMsg{data, leaves, req}:
-			case <-ctx.Done():
-				return
+			case <-l.deadline.C:
+			default:
 			}
 		}
-	}()
-	ping := time.NewTicker(pingEvery)
-	defer ping.Stop()
-	// deadline: the join's, then the page's idle one
-	deadline := time.NewTimer(cmp.Or(a.hub.joinTimeout, defaultLiveJoinTimeout))
-	defer deadline.Stop()
-	var checks <-chan time.Time
-	var checkTimer *time.Timer
-	if d := a.hub.checkEvery; d > 0 && len(a.liveChecks) > 0 {
-		checkTimer = time.NewTimer(firstCheck(d))
-		defer checkTimer.Stop()
-		checks = checkTimer.C
+		if d := l.a.hub.idleTimeout; d > 0 {
+			l.deadline.Reset(d)
+		}
 	}
-	var trim <-chan time.Time
-	active := func() {}
-	if d := a.hub.trimAfter; d > 0 {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		trim, active = t.C, func() { t.Reset(d) }
+	return true
+}
+
+// expire closes a connection that ran out of time: its join's, or its idle one.
+func (l *loop) expire() {
+	c := l.c
+	if c.s == nil {
+		c.noteClose(websocket.StatusPolicyViolation, "live: no join in time", "the socket sent no join within "+cmp.Or(l.a.hub.joinTimeout, defaultLiveJoinTimeout).String())
+		c.closeConn(websocket.StatusPolicyViolation, "live: no join in time")
+		return
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			ws.CloseNow()
-			return
-		case <-trim:
-			if s, ok := c.s.(interface{ Trim() }); ok {
-				s.Trim()
-			}
-		case msg := <-msgs:
-			active()
-			if msg.leaves {
-				c.leaving.Add(-1) // served now: the renders before it are behind it
-			}
-			if c.ending.Load() {
-				c.noteClose(closeReload, "live: the page must load again", "CloseLive closed the page")
-				c.closeConn(closeReload, "live: the page must load again")
-				msg.req.refuse(http.StatusConflict)
-				return
-			}
-			if msg.req != nil && !c.beginEvent(msg.req) {
-				c.noteClose(closeReload, "live: the page must load again", "an event's request is another visitor's than the page's join")
-				c.closeConn(closeReload, "live: the page must load again")
-				msg.req.refuse(http.StatusConflict)
-				return
-			}
-			ok := c.handle(ctx, msg.data)
-			c.endEvent(msg.req)
-			if !ok || c.out.isDead() {
-				return
-			}
-			if c.s != nil {
-				if !deadline.Stop() {
-					select {
-					case <-deadline.C:
-					default:
-					}
-				}
-				if d := a.hub.idleTimeout; d > 0 {
-					deadline.Reset(d)
-				}
-			}
-		case <-deadline.C:
-			if c.s == nil {
-				c.noteClose(websocket.StatusPolicyViolation, "live: no join in time", "the socket sent no join within "+cmp.Or(a.hub.joinTimeout, defaultLiveJoinTimeout).String())
-				c.closeConn(websocket.StatusPolicyViolation, "live: no join in time")
-			} else {
-				c.noteClose(closeIdle, "live: the page sat idle", "no message or broadcast for "+a.hub.idleTimeout.String()+" (LiveIdleTimeout)")
-				c.closeConn(closeIdle, "live: the page sat idle")
-			}
-			return
-		case <-checks:
-			if c.s != nil && !c.check() {
-				c.closeConn(closeReload, "live: the page must load again")
-				return
-			}
-			checkTimer.Reset(a.hub.checkEvery)
-		case <-c.wake:
-			active()
-			if c.ending.Load() {
-				c.noteClose(closeReload, "live: the page must load again", "CloseLive closed the page")
-				c.closeConn(closeReload, "live: the page must load again")
-				return
-			}
-			if !c.drain(ctx) {
-				return
-			}
-		case <-ping.C:
-			go func() {
-				pctx, done := context.WithTimeout(ctx, writeTimeout)
-				defer done()
-				if err := ws.Ping(pctx); err != nil {
-					c.noteConn("drop", 0, "the browser stopped answering pings", err.Error())
-					if c.closeConn(closeReload, "live: the page must load again") {
-						cancel()
-					}
-				}
-			}()
+	c.noteClose(closeIdle, "live: the page sat idle", "no message or broadcast for "+l.a.hub.idleTimeout.String()+" (LiveIdleTimeout)")
+	c.closeConn(closeIdle, "live: the page sat idle")
+}
+
+// check runs the app's LiveChecks; false closes the page to load again.
+func (l *loop) check() bool {
+	c := l.c
+	if c.s != nil && !c.check() {
+		c.closeConn(closeReload, "live: the page must load again")
+		return false
+	}
+	l.checkTimer.Reset(l.a.hub.checkEvery)
+	return true
+}
+
+// broadcast delivers the broadcasts waiting for the page.
+func (l *loop) broadcast() bool {
+	c := l.c
+	l.active()
+	if c.ending.Load() {
+		c.noteClose(closeReload, "live: the page must load again", "CloseLive closed the page")
+		c.closeConn(closeReload, "live: the page must load again")
+		return false
+	}
+	return c.drain(l.ctx)
+}
+
+func (l *loop) pingBrowser() {
+	pctx, done := context.WithTimeout(l.ctx, writeTimeout)
+	defer done()
+	if err := l.ws.Ping(pctx); err != nil {
+		l.c.noteConn("drop", 0, "the browser stopped answering pings", err.Error())
+		if l.c.closeConn(closeReload, "live: the page must load again") {
+			l.cancel()
 		}
 	}
 }
@@ -852,6 +941,9 @@ func (c *conn) setPage(ctx context.Context) context.Context {
 // of making the navigation wait. An event's handler is never ended this way:
 // it may be writing, and each runs, in order, with a context of its own.
 func (c *conn) leaveEarly(data []byte) bool {
+	if !bytes.Contains(data, []byte("navigate")) {
+		return false // the reader's goroutine parses nothing it doesn't have to
+	}
 	var m struct {
 		Type  string `json:"type"`
 		Patch bool   `json:"patch"`
