@@ -1,0 +1,77 @@
+<script lang="go">
+package pages
+
+import (
+	"context"
+	"net/url"
+	"strconv"
+
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
+	"github.com/vuka-lang/web/v2/examples/loadtest/components"
+)
+
+// Orders is a list page of the admin scenario: a layout of header and
+// sidebar around a table of one page of records, in a sort, under a search.
+// ?u= is the user, ?role= their role, ?page=, ?sort= and ?q= the list.
+type Orders struct {
+	ui.Live
+	U     int
+	Role  string
+	Page  int
+	Sort  string
+	Q     string
+	n     int
+	ids   []int
+	pages int
+}
+
+func (p *Orders) Title() string { return "Orders" }
+
+@ui.Mount
+func (p *Orders) mount(ctx context.Context) error {
+	if p.Page < 1 {
+		p.Page = 1
+	}
+	if p.Sort == "" {
+		p.Sort = "id"
+	}
+	p.ids, p.pages = admin.List(p.Page, p.Sort, p.Q)
+	return nil
+}
+
+// Bump is the event the load client sends.
+func (p *Orders) Bump() { p.n = p.n + 1 }
+
+func (p *Orders) row(id int) admin.Record { return admin.Get(id) }
+
+func (p *Orders) sortHref(s string) string {
+	return "/orders?" + url.Values{"sort": {s}, "q": {p.Q}, "page": {"1"}}.Encode()
+}
+
+func (p *Orders) total() string { return strconv.Itoa(admin.Records()) }
+</script>
+<div class="app">
+	<components.Header u={U} role={Role}/>
+	<components.Sidebar role={Role} active="Orders"/>
+	<main>
+		<div class="toolbar">
+			<h1>Orders</h1>
+			<input type="search" name="q" value={Q} placeholder="Search orders"/>
+			<span class="sorts">
+				for _, s := range admin.Sorts {
+					<a key={s} href={sortHref(s)} data-on={s == Sort}>{s}</a>
+				}
+			</span>
+			<button id="bump" type="button" onClick={Bump}>Refresh</button>
+			<span class="n">{n}</span>
+			<span class="total">{total()} orders</span>
+		</div>
+		<div class="table">
+			for _, id := range ids {
+				<components.Row key={id} id={id} customer={row(id).Customer} company={row(id).Company} status={row(id).Status} cents={row(id).Cents} placed={row(id).Placed}/>
+			}
+		</div>
+		<components.Pager page={Page} pages={pages} sort={Sort} q={Q}/>
+	</main>
+</div>

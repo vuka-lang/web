@@ -1,0 +1,35 @@
+<script lang="go">
+package components
+
+import (
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
+)
+
+// Sidebar is the navigation a role sees.
+type Sidebar struct {
+	ui.Live
+	Role   string
+	Active string
+	narrow bool
+}
+
+func (s *Sidebar) Collapse() { s.narrow = !s.narrow }
+
+func (s *Sidebar) items() []admin.Item { return admin.Menu(s.Role) }
+
+func cls(item, active string) string {
+	if item == active {
+		return "item active"
+	}
+	return "item"
+}
+</script>
+<nav class="sidebar" data-narrow={narrow}>
+	<button type="button" class="collapse" onClick={Collapse}>Menu</button>
+	<ul>
+		for _, it := range items() {
+			<li key={it.Href} class={cls(it.Label, Active)}><a href={it.Href}>{it.Label}</a></li>
+		}
+	</ul>
+</nav>

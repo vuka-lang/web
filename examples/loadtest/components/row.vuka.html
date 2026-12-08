@@ -1,0 +1,40 @@
+<script lang="go">
+package components
+
+import (
+	"strconv"
+
+	"github.com/vuka-lang/ui/v2"
+)
+
+// Row is one record of a list: its cells, and a tick.
+type Row struct {
+	ui.Live
+	ID       int
+	Customer string
+	Company  string
+	Status   string
+	Cents    int
+	Placed   string
+	ticked   bool
+}
+
+func (r *Row) Tick() { r.ticked = !r.ticked }
+
+func (r *Row) Money() string {
+	c := strconv.Itoa(r.Cents%100)
+	if len(c) < 2 {
+		c = "0" + c
+	}
+	return "TZS " + strconv.Itoa(r.Cents/100) + "." + c
+}
+</script>
+<div class="row" data-ticked={ticked} data-status={Status}>
+	<input type="checkbox" checked={ticked} onChange={Tick} />
+	<a class="id" href={"/order?id=" + strconv.Itoa(ID)}>#{ID}</a>
+	<span class="customer">{Customer}</span>
+	<span class="company">{Company}</span>
+	<span class="status">{Status}</span>
+	<span class="amount">{Money()}</span>
+	<span class="placed">{Placed}</span>
+</div>

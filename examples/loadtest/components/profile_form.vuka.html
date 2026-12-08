@@ -1,0 +1,42 @@
+<script lang="go">
+package components
+
+import (
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
+)
+
+// ProfileForm is the signed-in user's own settings, filled with theirs.
+type ProfileForm struct {
+	ui.Live
+	U      int
+	name   string
+	email  string
+	bio    string
+	notify bool
+	saved  bool
+}
+
+@ui.Mount
+func (f *ProfileForm) mount() {
+	p := admin.User(f.U)
+	f.name, f.email, f.notify = p.Name, p.Email, p.Unread%2 == 0
+	f.bio = "Works on orders since 20" + string(rune('0'+p.Unread)) + "0."
+}
+
+func (f *ProfileForm) Name(v string)   { f.name, f.saved = v, false }
+func (f *ProfileForm) Email(v string)  { f.email, f.saved = v, false }
+func (f *ProfileForm) Bio(v string)    { f.bio, f.saved = v, false }
+func (f *ProfileForm) Notify(v bool)   { f.notify, f.saved = v, false }
+func (f *ProfileForm) Save()           { f.saved = true }
+</script>
+<form class="profile" onSubmit={Save}>
+	<label>Name <input name="name" value={name} onInput={Name} /></label>
+	<label>Email <input name="email" type="email" value={email} onInput={Email} /></label>
+	<label>About <textarea name="bio" onInput={Bio}>{bio}</textarea></label>
+	<label><input type="checkbox" checked={notify} onChange={Notify} /> Email me about orders</label>
+	<button>Save</button>
+	if saved {
+		<p class="ok">Saved</p>
+	}
+</form>

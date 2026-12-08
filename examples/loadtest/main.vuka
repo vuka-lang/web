@@ -1,6 +1,7 @@
-// Command loadtest is the server of the live-page load test. Two scenarios: a
-// dashboard over Postgres, and pages that read nothing outside the process, one
-// that subscribes to a topic and one that answers events. Its caps are lifted,
+// Command loadtest is the server of the live-page load test. Three scenarios: a
+// dashboard over Postgres, pages that read nothing outside the process, one
+// that subscribes to a topic and one that answers events, and an admin app's
+// pages (a layout, lists, details, a form) that read nothing either. Its caps are lifted,
 // it can listen on several ports, and on another port it serves pprof, its
 // metrics and an endpoint that broadcasts. See README.md.
 package main
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/vuka-lang/web/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
 	"github.com/vuka-lang/web/v2/examples/loadtest/pages"
 	"github.com/vuka-lang/web/v2/examples/loadtest/store"
 )
@@ -27,7 +29,8 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:18090", "the app's address")
 	ports := flag.Int("ports", 1, "listen on this many consecutive ports from addr's: a client's connections to one address are limited by its ephemeral ports")
 	debug := flag.String("debug", "127.0.0.1:18099", "pprof's, the metrics' and the broadcast endpoint's address")
-	scenario := flag.String("scenario", "pg", "pg (the Postgres dashboard at /), mem (/counter and /feed, no database) or mem-shared (mem, with /feed?shared=1 showing a shared fragment)")
+	scenario := flag.String("scenario", "pg", "pg (the Postgres dashboard at /), mem (/counter and /feed, no database), mem-shared (mem, with /feed?shared=1 showing a shared fragment) or admin (/orders, /order and /profile, no database; admin-popular and admin-unique are the same pages)")
+	records := flag.Int("records", 20000, "admin: how many records the list pages count")
 	dbURL := flag.String("db", os.Getenv("LOADTEST_DB"), "the Postgres URL; add pool_max=N for the pool")
 	owners := flag.Int("owners", 1000, "owners to seed")
 	perOwner := flag.Int("orders", 100, "orders per owner to seed")
@@ -36,6 +39,7 @@ func main() {
 	block := flag.Int("block-rate", 0, "runtime.SetBlockProfileRate (ns; 0 off)")
 	mutex := flag.Int("mutex-fraction", 0, "runtime.SetMutexProfileFraction (0 off)")
 	flag.Parse()
+	admin.SetRecords(*records)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -48,7 +52,7 @@ func main() {
 		if *checks {
 			opts = append(opts, web.LiveCheck(checkOwner))
 		}
-	case "mem", "mem-shared":
+	case "mem", "mem-shared", "admin", "admin-popular", "admin-unique":
 	default:
 		log.Fatalf("unknown scenario %q", *scenario)
 	}

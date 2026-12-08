@@ -45,6 +45,13 @@ type options struct {
 	rows                      int
 	topic                     string
 
+	mix, roleMix   string
+	popular        float64
+	listPages      int
+	records, users int
+	dedup          bool
+	dedupTop       int
+
 	step      int
 	settle    time.Duration
 	settleGC  bool
@@ -60,7 +67,7 @@ func main() {
 	var o options
 	flag.StringVar(&o.url, "url", "http://127.0.0.1:18090", "the app; with -ports, the first of its addresses")
 	flag.IntVar(&o.ports, "ports", 1, "the app's consecutive ports from -url's, users dialling them in turn: the ephemeral ports of one address are about 16,000")
-	flag.StringVar(&o.scenario, "scenario", "pg", "pg (the Postgres dashboard), mem (/counter and /feed, no database) or mem-shared (mem, the feed pages showing one shared fragment)")
+	flag.StringVar(&o.scenario, "scenario", "pg", "pg (the Postgres dashboard), mem (/counter and /feed, no database) mem-shared (mem, the feed pages showing one shared fragment), admin (an admin app's pages, no database), admin-popular or admin-unique (admin with the list pages on the default view, or the pages spread over detail records)")
 	flag.IntVar(&o.sockets, "sockets", 1000, "users, one socket each")
 	flag.IntVar(&o.owners, "owners", 1000, "pg: the owners they view, in turn")
 	flag.IntVar(&o.rate, "rate", 200, "users joining per second")
@@ -80,6 +87,15 @@ func main() {
 	flag.IntVar(&o.rows, "rows", 20, "mem: the rows of each page")
 	flag.StringVar(&o.topic, "topic", "feed", "mem: the topic the feed pages subscribe to and the phases broadcast on")
 
+	flag.StringVar(&o.mix, "mix", "orders=0.6,order=0.3,profile=0.1", "admin: the fractions of users on the list, detail and form pages")
+	flag.StringVar(&o.roleMix, "roles", "admin=0.1,finance=0.2,support=0.4,viewer=0.3", "admin: the fractions of users in each role (each sees its own sidebar)")
+	flag.Float64Var(&o.popular, "popular", 0.7, "admin: the fraction of list users on the default view (page 1, by id, no search); the rest are spread over -list-pages pages, six sorts and four searches")
+	flag.IntVar(&o.listPages, "list-pages", 10, "admin: the pages the other list users are spread over")
+	flag.IntVar(&o.records, "records", 20000, "admin: the records detail users pick from, uniformly; give the server the same -records")
+	flag.IntVar(&o.users, "users", 0, "admin: distinct people (their header differs); 0 is one per socket")
+	flag.BoolVar(&o.dedup, "dedup", false, "ask the server for /debug/dedup once the ramp has settled and put it in the result")
+	flag.IntVar(&o.dedupTop, "dedup-top", 15, "-dedup: how many shared contents each list names")
+
 	flag.IntVar(&o.step, "step", 1000, "ramp: users joined per step")
 	flag.DurationVar(&o.settle, "settle", 10*time.Second, "ramp: wait after each step before sampling")
 	flag.BoolVar(&o.settleGC, "settle-gc", true, "ramp: also sample after the server collects and returns memory")
@@ -90,8 +106,27 @@ func main() {
 	flag.Float64Var(&o.stormRate, "storm-rate", 10, "storm phase: broadcasts per second")
 	flag.DurationVar(&o.stormFor, "storm-for", 20*time.Second, "storm phase: how long")
 	flag.Parse()
+	switch o.scenario {
+	case "admin-popular":
+		o.scenario = "admin"
+		setUnlessGiven("mix", "orders=0.85,order=0.1,profile=0.05")
+		setUnlessGiven("popular", "0.9")
+	case "admin-unique":
+		o.scenario = "admin"
+		setUnlessGiven("mix", "orders=0.1,order=0.8,profile=0.1")
+		setUnlessGiven("popular", "0")
+	}
 	if err := run(o); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// setUnlessGiven sets the flag name to value when the command line didn't.
+func setUnlessGiven(name, value string) {
+	given := false
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	if !given {
+		flag.Set(name, value)
 	}
 }
 
@@ -105,14 +140,15 @@ type bucket struct {
 }
 
 type runner struct {
-	o       options
-	ctx     context.Context
-	targets []*url.URL
-	httpc   *http.Client
-	slowc   *http.Client
-	dbg     *http.Client
-	classes []class
-	wg      sync.WaitGroup
+	o            options
+	ctx          context.Context
+	targets      []*url.URL
+	httpc        *http.Client
+	slowc        *http.Client
+	dbg          *http.Client
+	pages, roles weighted
+	classes      []class
+	wg           sync.WaitGroup
 
 	joined, failed, ended, replyErrs atomic.Int64
 	alive                            [3]atomic.Int64
@@ -230,7 +266,8 @@ func (r *runner) has(phase string) bool {
 }
 
 func run(o options) error {
-	mem := o.scenario == "mem" || o.scenario == "mem-shared"
+	admin := o.scenario == "admin"
+	mem := o.scenario == "mem" || o.scenario == "mem-shared" || admin
 	if o.scenario != "pg" && !mem {
 		return fmt.Errorf("unknown scenario %q", o.scenario)
 	}
@@ -238,10 +275,10 @@ func run(o options) error {
 		o.interactiveFrac = map[bool]float64{true: 0.1, false: 1}[mem]
 	}
 	if o.slowFrac < 0 {
-		o.slowFrac = map[bool]float64{true: 0.02, false: 0}[mem]
+		o.slowFrac = map[bool]float64{true: 0.02, false: 0}[mem && !admin]
 	}
 	if o.phases == "" {
-		o.phases = map[bool]string{true: "events,broadcast,storm", false: "events"}[mem]
+		o.phases = map[bool]string{true: "events,broadcast,storm", false: "events"}[mem && !admin]
 	}
 	o.step = max(1, o.step)
 	if err := raiseNofile(o.sockets); err != nil {
@@ -262,6 +299,14 @@ func run(o options) error {
 		lastSeq: make([]atomic.Int32, o.sockets),
 		resume:  make(chan struct{}),
 		t0:      time.Now(), timeline: map[string]float64{},
+	}
+	if admin {
+		if r.pages, err = parseWeights(o.mix); err != nil {
+			return err
+		}
+		if r.roles, err = parseWeights(o.roleMix); err != nil {
+			return err
+		}
 	}
 	host := base.Hostname()
 	port, _ := strconv.Atoi(base.Port())
@@ -290,6 +335,9 @@ func run(o options) error {
 	}
 	res["ramp"].(map[string]any)["client_lag_ms"] = lag.take()
 	r.mark("ramp_end")
+	if o.dedup {
+		res["dedup"] = r.get("/debug/dedup?top=" + strconv.Itoa(o.dedupTop))
+	}
 
 	r.eventsOn.Store(true)
 	log.Printf("warming up %s", o.warmup)
@@ -300,10 +348,10 @@ func run(o options) error {
 	if r.has("events") && r.count(interactive) > 0 {
 		maps.Copy(res, r.eventsPhase(lag))
 	}
-	if r.has("broadcast") && mem && r.count(normal) > 0 {
+	if r.has("broadcast") && mem && !admin && r.count(normal) > 0 {
 		res["broadcast"] = r.broadcastPhase(lag)
 	}
-	if r.has("storm") && mem && r.count(normal) > 0 {
+	if r.has("storm") && mem && !admin && r.count(normal) > 0 {
 		res["storm"] = r.stormPhase(lag)
 	}
 	res["slow"] = r.drainSlow()

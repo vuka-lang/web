@@ -1,0 +1,28 @@
+<script lang="go">
+package components
+
+import (
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
+)
+
+// Activity is a record's history.
+type Activity struct {
+	ui.Live
+	ID   int
+	more bool
+}
+
+func (a *Activity) More() { a.more = !a.more }
+
+func (a *Activity) events() []admin.Event { return admin.Activity(a.ID) }
+</script>
+<section class="activity" data-more={more}>
+	<h3>Activity</h3>
+	<ol>
+		for i, e := range events() {
+			<li key={i}><time>{e.At}</time> <span class="what">{e.What}</span> <span class="by">{e.By}</span></li>
+		}
+	</ol>
+	<button type="button" onClick={More}>More</button>
+</section>
