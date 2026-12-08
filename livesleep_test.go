@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -260,3 +261,36 @@ func TestSleepingPageEndsOnIdleTimeout(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A page on the event stream (the transport of LiveEvents, and the socket's
+// fallback) sleeps and wakes as a socket's does.
+func TestSleepingPageOnTheEventStream(t *testing.T) {
+	app, srv := sleepServer(t)
+	_, tok := pageToken(t, srv, "/chat/go")
+	c, res := dialSSE(t, srv, tok, nil)
+	if c == nil {
+		t.Fatalf("stream: %d", res.StatusCode)
+	}
+	sendSSE(t, c, map[string]any{"type": "join", "ref": 1, "v": 2})
+	if m := mustSSE(t, c); m.Type != live.Render || m.V != 2 {
+		t.Fatalf("join: %+v", m)
+	}
+	waitSleeping(t, app, 1)
+	if err := app.Broadcast(context.Background(), "room:go", said{"one"}); err != nil {
+		t.Fatal(err)
+	}
+	if m := mustSSE(t, c); m.Type != live.PatchMsg || !strings.Contains(js(m), "one") {
+		t.Fatalf("a broadcast to the page asleep: %+v", m)
+	}
+	waitSleeping(t, app, 1)
+	sendSSE(t, c, map[string]any{"type": "event", "ref": 2, "target": "c1:0", "event": "submit", "form": map[string][]string{"text": {"two"}}})
+	var saw string
+	for range 2 {
+		saw += js(mustSSE(t, c))
+	}
+	if !strings.Contains(saw, "one|two") {
+		t.Fatalf("the page's log after the sleep: %s", saw)
+	}
+}
+
+func js(m live.ServerMessage) string { b, _ := json.Marshal(m); return string(b) }
