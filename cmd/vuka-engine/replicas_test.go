@@ -191,9 +191,9 @@ func TestCommandReplicas(t *testing.T) {
 	// presence: each engine's list holds both engines' members
 	roomA := joinPage(t, a.base, "/room?who=ada")
 	roomB := joinPage(t, b.base, "/room?who=bob")
-	waitPatch(t, roomA, `<li>ada</li><li>bob</li>`)
-	if _, html := get(t, b.base+"/room?who=cy"); !strings.Contains(html, `<li>ada</li><li>bob</li><li>cy</li>`) {
-		waitPatch(t, roomB, `<li>ada</li><li>bob</li>`)
+	waitPatch(t, roomA, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li>`)
+	if _, html := get(t, b.base+"/room?who=cy"); !strings.Contains(html, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li><li data-vk-key="cy">cy</li>`) {
+		waitPatch(t, roomB, `<li data-vk-key="ada">ada</li><li data-vk-key="bob">bob</li>`)
 	}
 
 	// a cache purge on a drops b's entry: b's next load mounts again
