@@ -284,3 +284,48 @@ func TestEngineIslandsBrowser(t *testing.T) {
 		t.Fatalf("mounts %d", n)
 	}
 }
+
+// A template component's script is built into the islands directory as a
+// Go component's is (a scope of the manifest, its module under c/): the
+// page's root carries the scope and its signals, the loader knows the
+// module, and the module is served immutable.
+func TestEngineComponentScripts(t *testing.T) {
+	t.Setenv("VUKA_DEV", "")
+	t.Setenv("VUKA_ENV", "")
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "c"), 0o755)
+	os.WriteFile(filepath.Join(dir, "c", "dialog.4f2a.js"), []byte("export default {mounted(el){window.__mounted=el.dataset.x}}\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"scopes":{"components.Dialog":{"name":"components.Dialog","module":"dialog.4f2a.js"}}}`), 0o644)
+	d, _ := json.Marshal(dir)
+	m := json.RawMessage(`{"v": 0, "name": "app", "routes": [{"path": "/", "component": "Page"}],
+	"templates": [{"name": "components.Dialog", "children": false, "params": [{"name": "Show", "kind": "signal"}],
+		"ir": {"s": ["<div", ">dialog</div>"], "d": [{"t": "scope", "name": "components.Dialog", "states": ["Show"]}]}}],
+	"components": [{"name": "Page", "state": {"open": {"kind": "signal", "initial": false, "sync": true}}, "events": [],
+		"ir": {"s": ["<main>", "</main>"], "d": [{"t": "call", "component": "components.Dialog", "args": {"Show": {"sig": ["open"]}}, "children": null}]}}],
+	"islands": {"dir": ` + string(d) + `}}`)
+	h := newTestHostOf(t, map[string]hosttest.Behavior{"Page": {}})
+	base, _, _ := startEngine(t, h, Config{}, m)
+	code, page := get(t, base+"/")
+	if code != 200 || !strings.Contains(page, `<div data-vk-s="components.Dialog" data-vk-st="{&#34;show&#34;:`) {
+		t.Fatalf("GET /: %d\n%s", code, page)
+	}
+	lm := loaderTag.FindStringSubmatch(page)
+	if lm == nil {
+		t.Fatalf("no loader:\n%s", page)
+	}
+	if code, loader := get(t, base+lm[1]); code != 200 || !strings.Contains(loader, `"m":{"components.Dialog":"/_vuka/c/dialog.4f2a.js"}`) {
+		t.Fatalf("the loader: %d %.400s", code, loader)
+	}
+	res, err := http.Get(base + "/_vuka/c/dialog.4f2a.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") || !strings.Contains(string(b), "__mounted") {
+		t.Fatalf("the module: %d %v %s", res.StatusCode, res.Header, b)
+	}
+	if code, _ := get(t, base+"/_vuka/c/nope.js"); code != 404 {
+		t.Errorf("a module not built: %d", code)
+	}
+}
