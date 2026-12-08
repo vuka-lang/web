@@ -23,6 +23,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -252,6 +253,12 @@ func (e *Engine) ReadUpload(ctx context.Context, req host.ReadUploadRequest) (ho
 	err := e.Call(ctx, "read_upload", req, &res)
 	return res, err
 }
+
+// OpenUpload reads the file of an upload entry an event in flight was
+// given, as ReadUpload does, but as a reader on the file itself: no copy
+// of windows through the call. The rules are ReadUpload's, and so is the
+// consumption: a file opened in an event that succeeds is removed.
+func (e *Engine) OpenUpload(ref string) (io.ReadCloser, error) { return e.a.OpenUpload(ref) }
 
 // Call is the host→engine side of host protocol v0, by method — publish,
 // read_upload, the cache_*, job_* and token calls, run_cron — for what
