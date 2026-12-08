@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"sync/atomic"
@@ -141,6 +142,21 @@ func (c *conn) wakeUp() bool {
 	}
 	c.noteSleep("woke", "")
 	return true
+}
+
+// wakeInGate wakes the page for the broadcasts waiting for it under the
+// permit a broadcast's render takes, so that a broadcast to many sleeping
+// pages wakes them as it renders them, a few at a time.
+func (c *conn) wakeInGate(ctx context.Context) bool {
+	if !c.asleep() {
+		return true
+	}
+	release := broadcastGate.acquire(ctx)
+	if release == nil {
+		return false
+	}
+	defer release()
+	return c.wakeUp()
 }
 
 // endSleep gives up a page that ends asleep.

@@ -1683,7 +1683,7 @@ func (c *conn) drain(ctx context.Context) bool {
 	if c.s == nil || len(batch) == 0 {
 		return true
 	}
-	if !c.wakeUp() {
+	if !c.wakeInGate(ctx) {
 		for _, d := range batch {
 			d.share.done()
 		}
