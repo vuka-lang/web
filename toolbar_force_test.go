@@ -10,6 +10,8 @@ import (
 // whatever VUKA_ENV says; without it the pages carry none.
 func TestWithToolbarShowsItWithoutDevEnv(t *testing.T) {
 	for _, on := range []bool{false, true} {
+		toolbarInTests = true
+		defer func() { toolbarInTests = false }()
 		var app *App
 		if on {
 			app = pagesApp(WithToolbar(), NoTailwind())
