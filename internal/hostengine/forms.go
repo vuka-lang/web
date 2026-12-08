@@ -30,6 +30,9 @@ func checkFormsCap(m *host.Manifest, caps hostproto.Caps) error {
 		if c.NeedsChoicesCall() {
 			return fmt.Errorf("the manifest's component %s has a form field asking the host for its choices, and the host didn't declare the %q cap: a host answering the choices call lists it in ready's caps", c.Name, hostproto.CapForms)
 		}
+		if c.NeedsCleanCall() {
+			return fmt.Errorf("the manifest's component %s has a form the host checks (clean), and the host didn't declare the %q cap: a host answering the clean call lists it in ready's caps", c.Name, hostproto.CapForms)
+		}
 	}
 	return nil
 }
@@ -46,6 +49,37 @@ func formsConfig(m *host.Manifest) []web.Option {
 			next.ServeHTTP(w, r.WithContext(ui.WithConfig(r.Context(), cfg)))
 		})
 	})}
+}
+
+// cleanCall is b's clean call: b must be a host.CleanBridge, as the bridges
+// wrapping another are when it is.
+func cleanCall(ctx context.Context, b host.HostBridge, req host.CleanRequest) (host.CleanResult, error) {
+	cb, ok := b.(host.CleanBridge)
+	if !ok {
+		return host.CleanResult{}, &host.Error{Code: "unknown_method", Message: "the host takes no clean"}
+	}
+	return cb.Clean(ctx, req)
+}
+
+func (b v0) Clean(ctx context.Context, req host.CleanRequest) (host.CleanResult, error) {
+	return cleanCall(ctx, b.HostBridge, req)
+}
+
+func (t *tracker) Clean(ctx context.Context, req host.CleanRequest) (host.CleanResult, error) {
+	return cleanCall(ctx, t.HostBridge, req)
+}
+
+func (l logged) Clean(ctx context.Context, req host.CleanRequest) (host.CleanResult, error) {
+	r, err := cleanCall(ctx, l.HostBridge, req)
+	return r, l.note("clean", req.Component, err)
+}
+
+func (b visitorBridge) Clean(ctx context.Context, req host.CleanRequest) (host.CleanResult, error) {
+	return cleanCall(ctx, b.HostBridge, req)
+}
+
+func (b limitedBridge) Clean(ctx context.Context, req host.CleanRequest) (host.CleanResult, error) {
+	return cleanCall(ctx, b.HostBridge, req)
 }
 
 // choices is b's choices call: b must be a host.ChoicesBridge, as the

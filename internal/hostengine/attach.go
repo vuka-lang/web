@@ -181,6 +181,18 @@ func (a *Attached) Call(ctx context.Context, method string, params, result any) 
 	return json.Unmarshal(b, result)
 }
 
+// OpenUpload is the read_upload call for a host in the engine's process:
+// the file of an entry an event in flight was given, as a reader on the
+// file kept, with read_upload's rules (gone, not_in_event) and its
+// consumption: a file opened in an event that succeeds is removed.
+func (a *Attached) OpenUpload(ref string) (io.ReadCloser, error) {
+	ups := a.e.uploads.Load()
+	if ups == nil {
+		return nil, &host.Error{Code: "not_ready", Message: "an upload opened before the engine was ready"}
+	}
+	return ups.Open(ref)
+}
+
 // Done is closed once the engine has shut down, however that came about.
 func (a *Attached) Done() <-chan struct{} { return a.done }
 

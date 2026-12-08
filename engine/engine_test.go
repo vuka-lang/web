@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -140,5 +141,22 @@ func TestDirectCallsCarryContextValues(t *testing.T) {
 	res.Body.Close()
 	if !strings.Contains(string(body), "tenant=acme") {
 		t.Fatalf("the middleware's value doesn't reach Mount:\n%s", body)
+	}
+}
+
+// OpenUpload is read_upload without the copy: an entry nobody was given is
+// gone, with the call's own code.
+func TestOpenUploadRefusesAnEntryNobodyWasGiven(t *testing.T) {
+	e, err := engine.New(context.Background(), engine.Config{
+		Manifest: manifest(t), Host: echoHost{}, Log: log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close(context.Background())
+	_, err = e.OpenUpload("up_nothing")
+	var he *host.Error
+	if !errors.As(err, &he) || he.Code != "gone" {
+		t.Fatalf("OpenUpload of no entry: %v", err)
 	}
 }
