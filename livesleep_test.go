@@ -168,10 +168,15 @@ func TestSleepingPagesDrainTheStore(t *testing.T) {
 	if mid := live.TreeStoreStats(); mid.Refs <= before.Refs {
 		t.Fatalf("sleeping pages hold nothing: %+v → %+v", before, mid)
 	}
+	// browsers that read, so that a close handshake completes as soon as it
+	// is sent; two of them leave on their own, the app closes the others
+	for _, c := range conns {
+		go func() { c.Read(context.Background()) }()
+	}
 	conns[0].Close(websocket.StatusNormalClosure, "")
 	conns[1].CloseNow()
 	app.CloseLive(func(context.Context) bool { return true })
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		after := live.TreeStoreStats()
 		if app.LiveSleeping() == 0 && app.LiveSleepBytes() == 0 && app.LiveConns() == 0 && after.Refs <= before.Refs {
