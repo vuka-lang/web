@@ -82,8 +82,8 @@ func (a *App) newToolbar() *toolbar {
 	if !toolbarLinked || a.noToolbar {
 		return nil
 	}
-	if !a.forceToolbar && (!a.dev && dir == "" || testing.Testing() && dir == "" && !toolbarInTests) {
-		return nil
+	if !a.dev && !a.forceToolbar && dir == "" || testing.Testing() && dir == "" && !toolbarInTests {
+		return nil // as before: in a test binary no toolbar, however the app asked, unless the test names a session directory
 	}
 	return &toolbar{byID: map[string]*tbEntry{}, dir: dir}
 }
