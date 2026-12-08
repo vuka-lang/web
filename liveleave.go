@@ -24,6 +24,13 @@ func newMsgQueue() msgQueue {
 	return msgQueue{ready: make(chan struct{}, 1), space: make(chan struct{}, 1)}
 }
 
+// len is how many messages wait.
+func (m *msgQueue) len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.q)
+}
+
 // push queues m, waiting while liveQueue are queued already; false when ctx
 // ended first.
 func (m *msgQueue) push(ctx context.Context, msg clientMsg) bool {

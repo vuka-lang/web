@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/vuka-lang/ui/v2"
 	"github.com/vuka-lang/ui/v2/live"
@@ -82,6 +83,48 @@ func (x native) Join(ref int) any {
 	}
 	return m
 }
+
+// Sleeper is a page's session put to sleep (Sleep): what Wake needs to make
+// it again, for the bytes it takes.
+type Sleeper struct {
+	h   *live.Hibernation
+	v   int
+	ext []string
+}
+
+// Sleep puts s to sleep when it can be: the error says why not, and s is then
+// as it was. A session of another kind (a stand-in, a v1 page) isn't put to
+// sleep.
+func Sleep(s Session) (*Sleeper, error) {
+	x, ok := s.(native)
+	if !ok || x.v < 2 {
+		return nil, errors.New("not a protocol v2 session of the live runtime")
+	}
+	h, err := x.s.Hibernate()
+	if err != nil {
+		return nil, err
+	}
+	return &Sleeper{h, x.v, x.ext}, nil
+}
+
+// Wake is the session the sleeper was made from, rendered once, as the page
+// shows it.
+func (z *Sleeper) Wake() (Session, error) {
+	s, err := live.Wake(z.h, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return native{s, z.v, z.ext}, nil
+}
+
+// Topics is what the sleeping page's components subscribe to.
+func (z *Sleeper) Topics() []string { return z.h.Topics() }
+
+// Size is the bytes the sleeper holds, the trees the browser shows apart.
+func (z *Sleeper) Size() int { return z.h.Size() }
+
+// Release ends a page that is asleep.
+func (z *Sleeper) Release() { z.h.Release() }
 
 // Native reports whether the Vuka live session speaks protocol v2.
 func Native() bool {

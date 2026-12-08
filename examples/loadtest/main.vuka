@@ -38,12 +38,13 @@ func main() {
 	checkEvery := flag.Duration("check-every", 30*time.Second, "web.LiveCheckEvery")
 	block := flag.Int("block-rate", 0, "runtime.SetBlockProfileRate (ns; 0 off)")
 	mutex := flag.Int("mutex-fraction", 0, "runtime.SetMutexProfileFraction (0 off)")
+	hibernate := flag.Duration("hibernate", 0, "web.LiveHibernateAfter: put idle pages to sleep after this long (0 off)")
 	flag.Parse()
 	admin.SetRecords(*records)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	opts := []web.Option{pages.Routes(), web.LiveMaxConns(0), web.LiveMaxConnsPerIP(0), web.LiveCheckEvery(*checkEvery)}
+	opts := []web.Option{pages.Routes(), web.LiveMaxConns(0), web.LiveMaxConnsPerIP(0), web.LiveCheckEvery(*checkEvery), web.LiveHibernateAfter(*hibernate)}
 	switch *scenario {
 	case "pg":
 		if err := store.Connect(ctx, *dbURL, *owners, *perOwner); err != nil {
