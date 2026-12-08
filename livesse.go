@@ -71,6 +71,9 @@ var streamPad = ":" + strings.Repeat(" ", 2048) + "\n\n"
 // event stream.
 var streamHeaders = []string{"Accept", "Cache-Control", "Last-Event-Id"}
 
+// streamReadyHook, set by tests, runs once a stream's ready event is flushed.
+var streamReadyHook func()
+
 var errStreamClosed = errors.New("live: the stream closed")
 
 // sseConn is a live connection over server-sent events.
@@ -103,11 +106,15 @@ func (a *App) acceptStream(w http.ResponseWriter, r *http.Request) (*sseConn, *h
 	w.WriteHeader(http.StatusOK)
 	s := &sseConn{id: newStreamID(), hub: a.hub, in: make(chan inMsg), done: make(chan struct{}), w: w, rc: rc}
 	ready, _ := json.Marshal(map[string]string{"id": s.id})
+	a.hub.addStream(s) // before the ready event names it: its first POST may beat anything after
 	io.WriteString(w, streamPad)
 	if err := s.event("ready", ready); err != nil {
+		a.hub.removeStream(s)
 		return nil, nil
 	}
-	a.hub.addStream(s)
+	if streamReadyHook != nil {
+		streamReadyHook()
+	}
 	r = r.Clone(r.Context())
 	for _, k := range streamHeaders {
 		r.Header.Del(k)
