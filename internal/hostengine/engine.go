@@ -1246,22 +1246,38 @@ func cmpCode(c string) string {
 	return c
 }
 
+// spanned opens a Timeline span for a call of the host, named for the call
+// and the bytes of state it carries; the function returned closes it. A
+// context no toolbar watches makes none.
+func spanned(ctx context.Context, what, comp string, in map[string]any) func() {
+	b, _ := json.Marshal(in)
+	return web.Span(ctx, "host", fmt.Sprintf("%s %s (%d B)", what, comp, len(b)))
+}
+
 func (l logged) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
+	end := spanned(ctx, "mount", req.Component, req.State)
 	r, err := l.HostBridge.Mount(ctx, req)
+	end()
 	return r, l.note("mount", req.Component, err)
 }
 
 func (l logged) Event(ctx context.Context, req host.EventRequest) (host.StateResult, error) {
+	end := spanned(ctx, "event "+req.Event, req.Component, req.State)
 	r, err := l.HostBridge.Event(ctx, req)
+	end()
 	return r, l.note("event "+req.Event+" of", req.Component, err)
 }
 
 func (l logged) Info(ctx context.Context, req host.InfoRequest) (host.StateResult, error) {
+	end := spanned(ctx, "info "+req.Topic, req.Component, req.State)
 	r, err := l.HostBridge.Info(ctx, req)
+	end()
 	return r, l.note("info "+req.Topic+" to", req.Component, err)
 }
 
 func (l logged) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
+	end := spanned(ctx, "update", req.Component, req.State)
 	r, err := update(ctx, l.HostBridge, req)
+	end()
 	return r, l.note("update", req.Component, err)
 }

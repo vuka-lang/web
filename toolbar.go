@@ -645,6 +645,12 @@ func (a *App) span(ctx context.Context, kind, name string) func() {
 	return spanOf(ctx, kind, name)
 }
 
+// Span opens a span of the request of ctx on the toolbar's Timeline, kind
+// naming its row's colour ("handler", "host", …), and returns the function
+// that closes it. It does nothing for a context no development toolbar
+// watches, so a program embedding the engine can call it from production code.
+func Span(ctx context.Context, kind, name string) func() { return spanOf(ctx, kind, name) }
+
 // shortName is a function's name without its package path, position and
 // closure suffixes: "main.timed", "ormweb.UsingFrom", "(*Counter).Inc".
 func shortName(s string) string {
