@@ -511,9 +511,22 @@ func TestStreamBackpressure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	time.Sleep(700 * time.Millisecond)
-	a := produced.Load()
-	time.Sleep(700 * time.Millisecond)
+	// the producer fills the window and the socket buffers, then holds: wait
+	// for it to stop, however slowly a loaded machine gets there, then see
+	// that it stays stopped
+	a, deadline := produced.Load(), time.Now().Add(30*time.Second)
+	for still := 0; still < 5; {
+		time.Sleep(100 * time.Millisecond)
+		if now := produced.Load(); now != a {
+			a, still = now, 0
+		} else {
+			still++
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the producer ran on while the client read nothing: %d of %d chunks and counting", a, n)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
 	b := produced.Load()
 	t.Logf("not reading: %d chunks (%.1f MiB) produced, then %d", a, float64(a*size)/(1<<20), b)
 	if a != b {

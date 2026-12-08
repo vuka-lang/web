@@ -35,7 +35,7 @@ func (r InProcHost) Start(ctx context.Context, dir, addr string, dev bool) (Runn
 	if err := json.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("app.json: %v", err)
 	}
-	h := &refHost{app: app, dir: dir, dev: dev, store: map[string]any{}, out: &output{}}
+	h := &refHost{app: app, dir: dir, dev: dev, store: map[string]any{}, out: &output{}, engUp: make(chan struct{}), confUp: make(chan struct{})}
 	for k, v := range app.Store {
 		h.store[k] = clone(v)
 	}
@@ -66,8 +66,8 @@ func (r InProcHost) Start(ctx context.Context, dir, addr string, dev bool) (Runn
 	if err != nil {
 		return nil, fmt.Errorf("engine.New: %v\n%s", err, h.out.String())
 	}
-	h.eng = e
-	h.config = e.Config()
+	h.attachEngine(e)
+	h.attachConfig(e.Config())
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		e.Close(context.Background())

@@ -64,7 +64,7 @@ func (e *env) enqueueOp(op conformance.Op) error {
 	var res struct {
 		ID string `json:"id"`
 	}
-	if err := e.h.eng.Call(e.ctx, "job_enqueue", req, &res); err != nil {
+	if err := e.h.engine().Call(e.ctx, "job_enqueue", req, &res); err != nil {
 		return err
 	}
 	e.putStore(op["into"], res.ID)
@@ -81,7 +81,7 @@ func (e *env) cancelJobOp(op conformance.Op) error {
 	var res struct {
 		Cancelled bool `json:"cancelled"`
 	}
-	if err := e.h.eng.Call(e.ctx, "job_cancel", map[string]any{"id": text(id)}, &res); err != nil {
+	if err := e.h.engine().Call(e.ctx, "job_cancel", map[string]any{"id": text(id)}, &res); err != nil {
 		return err
 	}
 	e.putStore(op["into"], res.Cancelled)
@@ -108,7 +108,7 @@ func (e *env) jobState(a any) (any, error) {
 		Found bool           `json:"found"`
 		Job   map[string]any `json:"job"`
 	}
-	if err := e.h.eng.Call(e.ctx, "job_get", map[string]any{"id": text(id)}, &res); err != nil {
+	if err := e.h.engine().Call(e.ctx, "job_get", map[string]any{"id": text(id)}, &res); err != nil {
 		return nil, err
 	}
 	if !res.Found {

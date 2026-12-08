@@ -164,7 +164,7 @@ func (e *env) op(op conformance.Op) (stop bool, err error) {
 	case "publish":
 		topic, data := ev("publish"), ev("data")
 		if err == nil {
-			err = e.h.eng.Call(e.ctx, "publish", map[string]any{"topic": text(topic), "data": data}, nil)
+			err = e.h.engine().Call(e.ctx, "publish", map[string]any{"topic": text(topic), "data": data}, nil)
 		}
 	case "fail":
 		// an exception is an internal error: its message the visitor's in
@@ -331,7 +331,7 @@ func (e *env) readUploads(field string) (string, error) {
 				Data string `json:"data"`
 				EOF  bool   `json:"eof"`
 			}
-			if err := e.h.eng.Call(e.ctx, "read_upload", map[string]any{"ref": en["ref"], "offset": off}, &r); err != nil {
+			if err := e.h.engine().Call(e.ctx, "read_upload", map[string]any{"ref": en["ref"], "offset": off}, &r); err != nil {
 				return "", err
 			}
 			b, err := base64.StdEncoding.DecodeString(r.Data)
@@ -464,7 +464,7 @@ func (e *env) eval(x any) (any, error) {
 		return u["id"], nil
 	case "config":
 		parts := strings.Split(str(a), ".")
-		var cur any = e.h.config
+		var cur any = e.h.conf()
 		for _, p := range parts {
 			cm, _ := cur.(map[string]any)
 			cur = cm[p]

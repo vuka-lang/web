@@ -375,15 +375,19 @@ func TestBridge(t *testing.T) {
 }
 
 // goneRW is a peer that went away after sending: its frames are still to
-// be read, every write fails (EPIPE), and reads after the first wait for
+// be read once the call's request was written (a reply comes after its
+// request), every write fails (EPIPE), and reads after the first wait for
 // a write to have failed.
 type goneRW struct {
-	frames [][]byte
-	failed chan struct{}
-	once   sync.Once
+	frames  [][]byte
+	asked   chan struct{}
+	failed  chan struct{}
+	askOnce sync.Once
+	once    sync.Once
 }
 
 func (g *goneRW) Read(p []byte) (int, error) {
+	<-g.asked
 	if len(g.frames) == 0 {
 		return 0, io.EOF
 	}
@@ -399,6 +403,7 @@ func (g *goneRW) Read(p []byte) (int, error) {
 
 func (g *goneRW) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte(`"method"`)) {
+		g.askOnce.Do(func() { close(g.asked) })
 		return len(p), nil // the call's own request went out before the peer left
 	}
 	g.once.Do(func() { close(g.failed) })
@@ -412,7 +417,7 @@ func (g *goneRW) Close() error { return nil }
 // are still read (the race a host saw between stop's reply and the
 // engine's close, answering its unmount).
 func TestWriteErrorKeepsQueuedReplies(t *testing.T) {
-	g := &goneRW{failed: make(chan struct{}), frames: [][]byte{
+	g := &goneRW{asked: make(chan struct{}), failed: make(chan struct{}), frames: [][]byte{
 		raw(`{"id":1,"method":"unmount","params":{}}`), // the peer's request, answered into a closed socket
 		raw(`{"id":1,"r":{"ok":true}}`),                // the reply to our call, already sent
 	}}
