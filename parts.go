@@ -458,3 +458,9 @@ func partID(id []byte) bool {
 	}
 	return true
 }
+
+// PartsInTests lets the pages of this test binary defer and stream their
+// parts, as a served program's do: they run in place in a test binary
+// unless a test asks, since a test renders a page for its HTML. For the
+// tests of a program that embeds the engine, and of the engine itself.
+func PartsInTests(on bool) { streamInTests = on }

@@ -35,6 +35,18 @@ type testHost struct {
 	tcp   string // set instead of sock by newTCPTestHost (transport_test.go)
 	token string // the TCP transport's per-run token
 	conn  chan *hostproto.Conn
+
+	// serve, when set, is what answers the engine in place of the Fake: a
+	// bridge wrapping it with the calls a test needs (a method a part runs)
+	serve host.HostBridge
+}
+
+// bridge is what the host's socket serves.
+func (h *testHost) bridge() host.HostBridge {
+	if h.serve != nil {
+		return h.serve
+	}
+	return h.Fake
 }
 
 func newTestHost(t *testing.T) *testHost {
@@ -61,7 +73,7 @@ func newTestHostOf(t *testing.T, bs map[string]hosttest.Behavior) *testHost {
 		if err != nil {
 			return
 		}
-		pc := hostproto.New(c, hostproto.Serve(h.Fake))
+		pc := hostproto.New(c, hostproto.Serve(h.bridge()))
 		t.Cleanup(func() { pc.Close() })
 		h.conn <- pc
 	}()
