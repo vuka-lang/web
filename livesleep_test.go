@@ -3,8 +3,10 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,3 +296,51 @@ func TestSleepingPageOnTheEventStream(t *testing.T) {
 }
 
 func js(m live.ServerMessage) string { b, _ := json.Marshal(m); return string(b) }
+
+var breakAfterSleep atomic.Bool
+
+// brittle renders until breakAfterSleep says otherwise.
+type brittle struct {
+	ui.Live
+	n int
+}
+
+func (b *brittle) Render() ui.Node {
+	if breakAfterSleep.Load() {
+		ui.Must(0, errors.New("the render failed"))
+	}
+	return ui.El("b", nil, ui.Text(b.n))
+}
+
+// A page whose render fails as it wakes closes to load again, counted as a
+// failed wake, and holds nothing.
+func TestSleepingPageThatFailsToWakeEnds(t *testing.T) {
+	before := live.TreeStoreStats()
+	nativeV2(t)
+	app := New(Only("none"), LiveHibernateAfter(sleepAfter))
+	app.Get("/b", func() ui.Node { return ui.Component("b#1", nil, &brittle{n: 3}) })
+	srv := httptest.NewServer(app.Handler())
+	defer srv.Close()
+	c := joinNative(t, srv, "/b")
+	waitSleeping(t, app, 1)
+	breakAfterSleep.Store(true)
+	defer breakAfterSleep.Store(false)
+	send(t, c, map[string]any{"type": "event", "ref": 2, "target": "c1:0", "event": "click"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if got := websocket.CloseStatus(err); got != closeReload {
+		t.Fatalf("closed with %d (%v), want %d", got, err, closeReload)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, _, _, failed := app.LiveSleepStats()
+		if failed == 1 && app.LiveSleeping() == 0 && app.LiveSleepBytes() == 0 && app.LiveConns() == 0 && live.TreeStoreStats().Refs <= before.Refs {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failed %d, %d asleep, %d bytes, %d conns, table %+v, before %+v", failed, app.LiveSleeping(), app.LiveSleepBytes(), app.LiveConns(), live.TreeStoreStats(), before)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

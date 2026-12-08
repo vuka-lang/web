@@ -126,6 +126,7 @@ func (c *conn) wakeUp() bool {
 		c.app.hub.sleepN.failed.Add(1)
 		c.app.hub.sleeping.Add(-1)
 		c.app.hub.sleepN.bytes.Add(-int64(z.size))
+		c.s = nil // what Wake couldn't make is given up, and the page ends
 		c.noteSleep("failed to wake", err.Error())
 		return false
 	}
