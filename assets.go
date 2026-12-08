@@ -440,6 +440,10 @@ func (s *assetSet) serveModule(w http.ResponseWriter, r *http.Request) {
 		serveFile(w, r, os.DirFS(s.dir), "c/"+name, "text/javascript; charset=utf-8", false, "no-cache")
 		return
 	}
+	if s.files != nil {
+		serveFile(w, r, s.files, "c/"+name, "text/javascript; charset=utf-8", true, "")
+		return
+	}
 	assetsMu.Lock()
 	js := s.scripts[name]
 	assetsMu.Unlock()
