@@ -1,9 +1,7 @@
 package web
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"sync"
 	"time"
 
@@ -190,11 +188,7 @@ func (c *conn) write(ctx context.Context, m any) bool { return c.queue(ctx, m, t
 func (c *conn) push(ctx context.Context, m any) bool { return c.queue(ctx, m, false) }
 
 func (c *conn) queue(ctx context.Context, m any, wait bool) bool {
-	var buf bytes.Buffer
-	e := json.NewEncoder(&buf)
-	e.SetEscapeHTML(false) // markup as markup, not <…
-	e.Encode(m)
-	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	b := encodeFrame(m)
 	if c.tb != nil {
 		f := newFrame("server", b)
 		f.Report = c.wire.apply(b)

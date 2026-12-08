@@ -74,6 +74,7 @@ type App struct {
 	httpEvents  bool                       // LiveEvents
 	liveCSRF    func(*http.Request) string // the token the runtime sends back (LiveCSRF)
 	liveDeflate LiveCompressionMode
+	liveSockBuf int // LiveSocketBuffers
 	liveTTL     time.Duration
 	liveMax     int // the newest live protocol version spoken
 	relay       Relay
@@ -141,7 +142,7 @@ type App struct {
 // the env files into the process environment (see LoadEnv), so constructors
 // and Start methods see their values through os.Getenv.
 func New(opts ...Option) *App {
-	a := &App{c: newContainer(), reg: snapshot(), liveTTL: 12 * time.Hour, liveMax: 2, hub: newHub(), adoptWindow: defaultLiveAdoptWindow, partsWindow: defaultPartsWindow, csrf: http.NewCrossOriginProtection()}
+	a := &App{c: newContainer(), reg: snapshot(), liveTTL: 12 * time.Hour, liveMax: 2, liveSockBuf: defaultLiveSocketBuffers, hub: newHub(), adoptWindow: defaultLiveAdoptWindow, partsWindow: defaultPartsWindow, csrf: http.NewCrossOriginProtection()}
 	for _, o := range opts {
 		o.apply(a)
 	}

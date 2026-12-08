@@ -519,7 +519,7 @@ func (a *App) serveLive(w http.ResponseWriter, r *http.Request) {
 		ws, r = s, sr
 		parent = r.Context()
 	} else {
-		wc, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: a.liveOrigins, CompressionMode: a.liveDeflate.mode(), CompressionThreshold: liveDeflateThreshold})
+		wc, err := websocket.Accept(liveUpgrade{w, a.liveSockBuf}, r, &websocket.AcceptOptions{OriginPatterns: a.liveOrigins, CompressionMode: a.liveDeflate.mode(), CompressionThreshold: liveDeflateThreshold})
 		if err != nil {
 			return // Accept answered: 403 for another origin
 		}
