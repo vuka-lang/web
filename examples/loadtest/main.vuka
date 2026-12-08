@@ -44,7 +44,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	opts := []web.Option{pages.Routes(), web.LiveMaxConns(0), web.LiveMaxConnsPerIP(0), web.LiveCheckEvery(*checkEvery), web.LiveHibernateAfter(*hibernate)}
+	opts := []web.Option{pages.Routes(), web.Provide(admin.NewStore), web.LiveMaxConns(0), web.LiveMaxConnsPerIP(0), web.LiveCheckEvery(*checkEvery), web.LiveHibernateAfter(*hibernate)}
 	switch *scenario {
 	case "pg":
 		if err := store.Connect(ctx, *dbURL, *owners, *perOwner); err != nil {

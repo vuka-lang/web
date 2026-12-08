@@ -24,26 +24,28 @@ type Orders struct {
 	n     int
 	ids   []int
 	pages int
+	store *admin.Store
 }
 
 func (p *Orders) Title() string { return "Orders" }
 
 @ui.Mount
-func (p *Orders) mount(ctx context.Context) error {
+func (p *Orders) mount(ctx context.Context, st *admin.Store) error {
+	p.store = st
 	if p.Page < 1 {
 		p.Page = 1
 	}
 	if p.Sort == "" {
 		p.Sort = "id"
 	}
-	p.ids, p.pages = admin.List(p.Page, p.Sort, p.Q)
+	p.ids, p.pages = p.store.List(p.Page, p.Sort, p.Q)
 	return nil
 }
 
 // Bump is the event the load client sends.
 func (p *Orders) Bump() { p.n = p.n + 1 }
 
-func (p *Orders) row(id int) admin.Record { return admin.Get(id) }
+func (p *Orders) row(id int) admin.Record { return p.store.Get(id) }
 
 func (p *Orders) sortHref(s string) string {
 	return "/orders?" + url.Values{"sort": {s}, "q": {p.Q}, "page": {"1"}}.Encode()

@@ -184,3 +184,16 @@ func sig(s string) uint64 {
 	}
 	return h
 }
+
+// Store is the service the admin pages read through, as an app's repository
+// is: one for the app, injected into a page's mount, which keeps it.
+type Store struct{}
+
+// NewStore is the constructor the server registers with web.Provide.
+func NewStore() *Store { return &Store{} }
+
+// List is List, through the service.
+func (*Store) List(p int, sort, q string) ([]int, int) { return List(p, sort, q) }
+
+// Get is Get, through the service.
+func (*Store) Get(id int) Record { return Get(id) }
