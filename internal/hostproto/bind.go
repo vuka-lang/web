@@ -16,6 +16,9 @@ var _ host.ChangeBridge = Bridge{}
 // Change tells the host the fields a browser's write of a bound field
 // changed: the change call, waiting for its reply.
 func (b Bridge) Change(ctx context.Context, req host.ChangeRequest) (host.StateResult, error) {
+	if !b.Caps.Signals {
+		req.Signals = nil
+	}
 	return b.state(ctx, "change", req)
 }
 

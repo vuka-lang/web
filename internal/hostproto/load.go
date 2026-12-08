@@ -13,7 +13,11 @@ var _ host.LoadBridge = Bridge{}
 // load changes the group's fields, nothing else.
 func (b Bridge) Load(ctx context.Context, req host.LoadRequest) (host.StateResult, error) {
 	var res host.StateResult
+	if !b.Caps.Signals {
+		req.Signals = nil
+	}
 	err := b.C.Call(ctx, "load", req, &res)
 	res.Subscribe = nil
+	res.Signals = nil
 	return res, err
 }

@@ -133,7 +133,7 @@ var refCaps = []string{
 	"update", "resubscribe", "endpoints", "guards", "layouts", "streams", "presence",
 	"uploads", "errors", "flash", "session", "config", "context", "bind", "kit", "push",
 	"form_errors", "deferred", "crons", "identity", "cache", "stream", "raw",
-	"jobs",
+	"jobs", "signals",
 }
 
 type refRunning struct {

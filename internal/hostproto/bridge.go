@@ -112,6 +112,12 @@ type Caps struct {
 	Can bool
 	// Call ("call"): the host runs functions a template's expression names (call.go).
 	Call bool
+	// Signals ("signals"): calls carry the written values of the
+	// component's synced signals (their "signals"), and results may write
+	// them (their "signals"), as a Go method reads and writes a ui.State
+	// (vuka-lang/ui, live/host/signalsync.go). Without, the host sees
+	// none of them and its results' writes are dropped.
+	Signals bool
 	// Raw ("raw"): the host answers request_raw, the manifest's raw
 	// prefixes, and reads their bodies with read_body (stream.go).
 	Raw bool
@@ -138,6 +144,7 @@ const (
 	CapDeferred    = "deferred"
 	CapIdentity    = "identity"
 	CapCache       = "cache"
+	CapSignals     = "signals"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -190,6 +197,8 @@ func ParseCaps(names []string) Caps {
 			c.Identity = true
 		case CapCache:
 			c.Cache = true
+		case CapSignals:
+			c.Signals = true
 		case CapForms:
 			c.Forms = true
 		case CapCan:
@@ -274,6 +283,9 @@ func (c Caps) List() []string {
 	if c.Cache {
 		out = append(out, CapCache)
 	}
+	if c.Signals {
+		out = append(out, CapSignals)
+	}
 	if c.Forms {
 		out = append(out, CapForms)
 	}
@@ -316,6 +328,9 @@ var (
 func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountResult, error) {
 	var res host.MountResult
 	err := b.C.Call(ctx, "mount", req, &res)
+	if !b.Caps.Signals {
+		res.Signals = nil
+	}
 	if !b.Caps.FormErrors {
 		res.Errors, res.Old = nil, nil
 	}
@@ -323,14 +338,23 @@ func (b Bridge) Mount(ctx context.Context, req host.MountRequest) (host.MountRes
 }
 
 func (b Bridge) Event(ctx context.Context, req host.EventRequest) (host.StateResult, error) {
+	if !b.Caps.Signals {
+		req.Signals = nil
+	}
 	return b.state(ctx, "event", req)
 }
 
 func (b Bridge) Info(ctx context.Context, req host.InfoRequest) (host.StateResult, error) {
+	if !b.Caps.Signals {
+		req.Signals = nil
+	}
 	return b.state(ctx, "info", req)
 }
 
 func (b Bridge) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
+	if !b.Caps.Signals {
+		req.Signals = nil
+	}
 	return b.state(ctx, "update", req)
 }
 
@@ -342,6 +366,9 @@ func (b Bridge) state(ctx context.Context, method string, req any) (host.StateRe
 	}
 	if !b.Caps.Push {
 		res.Pushes = host.Pushes{}
+	}
+	if !b.Caps.Signals {
+		res.Signals = nil
 	}
 	if !b.Caps.FormErrors {
 		res.Errors = nil
