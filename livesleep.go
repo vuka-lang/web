@@ -103,6 +103,7 @@ func (l *loop) sleepNow() {
 	c.app.hub.sleeping.Add(1)
 	c.app.hub.sleepN.bytes.Add(int64(z.Size()))
 	c.app.hub.sleepN.slept.Add(1)
+	c.syncTopics() // a page prefetched ahead of is no longer
 	c.noteSleep("fell asleep", "its session is written down in "+strconv.Itoa(z.Size())+" bytes")
 }
 
