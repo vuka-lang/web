@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,13 +39,13 @@ type testHost struct {
 
 	// serve, when set, is what answers the engine in place of the Fake: a
 	// bridge wrapping it with the calls a test needs (a method a part runs)
-	serve host.HostBridge
+	serve atomic.Pointer[host.HostBridge]
 }
 
 // bridge is what the host's socket serves.
 func (h *testHost) bridge() host.HostBridge {
-	if h.serve != nil {
-		return h.serve
+	if b := h.serve.Load(); b != nil {
+		return *b
 	}
 	return h.Fake
 }

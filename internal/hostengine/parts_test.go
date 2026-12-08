@@ -57,7 +57,8 @@ func startParts(t *testing.T, delay time.Duration, fail bool) string {
 	web.PartsInTests(true)
 	t.Cleanup(func() { web.PartsInTests(false) })
 	h := newTestHostOf(t, map[string]hosttest.Behavior{"Report": {}})
-	h.serve = slowHost{Fake: h.Fake, delay: delay, fail: fail}
+	var sb host.HostBridge = slowHost{Fake: h.Fake, delay: delay, fail: fail}
+	h.serve.Store(&sb)
 	base, _, _, _ := startEngineReady(t, h, Config{}, map[string]any{"manifest": partsManifest(), "caps": []string{"call"}})
 	return base
 }
