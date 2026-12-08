@@ -1088,7 +1088,16 @@ func newApp(m *host.Manifest, b host.HostBridge, lim *limits, opts ...web.Option
 				_, params, _ := ha.Match(u.Path)
 				joinhook.TakesPatch(ctx, tag.Props, host.URLPatch{URL: u.RequestURI(), Params: params})
 			}
-			return document(m, pageTitle(ctx, b, m, c, r), tag, head...), nil
+			var page ui.Node = tag
+			if ls := ha.LiveLayoutsOf(r.Path); len(ls) > 0 {
+				names := make([]string, len(ls))
+				for i, l := range ls {
+					names[i] = l.Name
+				}
+				keys, slot := web.HostLayouts(ctx, names)
+				page = host.NestLive(ls, b, keys, ui.Keyed(slot, tag))
+			}
+			return document(m, pageTitle(ctx, b, m, c, r), page, head...), nil
 		}, web.RouteName(r.Name)) // routes.go
 	}
 	registerEndpoints(app, m, b, lim)
