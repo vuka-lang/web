@@ -288,3 +288,14 @@ func TestLiveStreamLimits(t *testing.T) {
 		t.Fatalf("a place freed: %d", res.StatusCode)
 	}
 }
+
+// A POST the moment the ready event names the connection reaches it: the
+// stream is registered before the event goes out, not after.
+func TestLiveStreamJoinBeatsRegistration(t *testing.T) {
+	streamReadyHook = func() { time.Sleep(150 * time.Millisecond) }
+	t.Cleanup(func() { streamReadyHook = nil })
+	app := liveApp()
+	srv := httptest.NewServer(app.Handler())
+	t.Cleanup(srv.Close)
+	joinedSSE(t, srv, "/two")
+}
