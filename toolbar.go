@@ -645,6 +645,12 @@ func (a *App) span(ctx context.Context, kind, name string) func() {
 	return spanOf(ctx, kind, name)
 }
 
+// Span opens a span of the request of ctx on the toolbar's Timeline, kind
+// naming its row's colour ("handler", "host", …), and returns the function
+// that closes it. It does nothing for a context no development toolbar
+// watches, so a program embedding the engine can call it from production code.
+func Span(ctx context.Context, kind, name string) func() { return spanOf(ctx, kind, name) }
+
 // shortName is a function's name without its package path, position and
 // closure suffixes: "main.timed", "ormweb.UsingFrom", "(*Counter).Inc".
 func shortName(s string) string {
@@ -981,3 +987,15 @@ func (s *tbSink) navigated(m *tbEntry, uri string, patch bool, h http.Header) {
 	s.origin.Now = p.ID
 	s.origin.mu.Unlock()
 }
+
+// ToolbarInTests turns the toolbar on for the apps this test binary builds,
+// which a test binary has none of unless a test asks: for the tests of a
+// program that embeds the engine, and of the engine. Turn it off again with
+// the test.
+func ToolbarInTests(on bool) { toolbarInTests = on }
+
+// ToolbarLogs wraps next so what it handles is also a row of the Logs panel
+// of the request (or live message) whose context the record carries: for a
+// logger that is not slog's default, such as a framework's own. A context no
+// development toolbar watches is only passed on.
+func ToolbarLogs(next slog.Handler) slog.Handler { return &tbLogHandler{next: next} }

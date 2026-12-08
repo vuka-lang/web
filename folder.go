@@ -375,6 +375,8 @@ type heldLayout struct {
 	typ reflect.Type
 	x   reflect.Value // *T, bound and loaded
 	gen int           // the connection's navigation it was first loaded on, keying its components
+
+	name string // a host app's layout (HostLayouts); its type is nil
 }
 
 // loadLayouts builds the layouts and guards for the request in their
@@ -405,13 +407,13 @@ func (a *App) loadLayouts(rq *request, layouts []*layoutSpec, pathNames []string
 				if !l.reload {
 					x.Elem().Set(held[k-1].x.Elem()) // its Load's work, kept
 					xs[i] = x
-					keep = append(keep, heldLayout{l.typ, x, held[k-1].gen})
+					keep = append(keep, heldLayout{typ: l.typ, x: x, gen: held[k-1].gen})
 					continue
 				}
-				keep = append(keep, heldLayout{l.typ, x, held[k-1].gen})
+				keep = append(keep, heldLayout{typ: l.typ, x: x, gen: held[k-1].gen})
 			} else {
 				k = -1
-				keep = append(keep, heldLayout{l.typ, x, gen})
+				keep = append(keep, heldLayout{typ: l.typ, x: x, gen: gen})
 			}
 		}
 		if l.load.IsValid() {
