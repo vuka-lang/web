@@ -1,0 +1,38 @@
+<script lang="go">
+package components
+
+import (
+	"strconv"
+
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
+)
+
+// Summary is one record's fields, read from its number.
+type Summary struct {
+	ui.Live
+	ID   int
+	edit bool
+}
+
+func (s *Summary) Edit() { s.edit = !s.edit }
+
+func (s *Summary) rec() admin.Record { return admin.Get(s.ID) }
+
+func (s *Summary) money() string {
+	c := s.rec().Cents
+	return "TZS " + strconv.Itoa(c/100) + "." + strconv.Itoa(c%100/10) + strconv.Itoa(c%10)
+}
+</script>
+<section class="summary" data-edit={edit}>
+	<h2>Order #{ID}</h2>
+	<dl>
+		<dt>Customer</dt><dd>{rec().Customer}</dd>
+		<dt>Email</dt><dd>{rec().Email}</dd>
+		<dt>Company</dt><dd>{rec().Company}</dd>
+		<dt>Status</dt><dd class="status">{rec().Status}</dd>
+		<dt>Total</dt><dd>{money()}</dd>
+		<dt>Placed</dt><dd>{rec().Placed}</dd>
+	</dl>
+	<button type="button" onClick={Edit}>Edit</button>
+</section>

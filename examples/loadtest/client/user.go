@@ -56,6 +56,8 @@ func newHTTPClient(rcvbuf int) *http.Client {
 // pageFor is the address a user loads, and the id of the button it clicks.
 func (r *runner) pageFor(i int, cl class) (path, button string) {
 	switch {
+	case r.o.scenario == "admin":
+		return r.adminPage(i), "bump"
 	case r.o.scenario == "pg":
 		return "/?u=" + strconv.Itoa(1+i%r.o.owners), "refresh"
 	case cl == interactive:

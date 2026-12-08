@@ -14,6 +14,14 @@ receives. The server lifts the caps with `web.LiveMaxConns(0)` and
 | `pg` | `/`: a dashboard of 25 instances over Postgres, one refresh running five queries | events against a database, with a `LiveCheck` querying it |
 | `mem` | `/counter`: a button and its rows. `/feed`: the same rows, subscribed to a topic, showing the last tick broadcast on it | the runtime alone: renders cost the same every time and read nothing outside the process |
 
+| `admin-popular` | an admin app's pages (`/orders` lists, `/order` details, `/profile` form; a layout with a per-user header and a role's sidebar), most users on the default list view | what a page costs in a real mix, where most pages share their markup |
+| `admin-unique` | the same pages, mostly detail pages of one record each | the same where little is shared |
+
+`admin-popular` is `-scenario admin -mix orders=0.85,order=0.1,profile=0.05 -popular 0.9`,
+`admin-unique` is `-mix orders=0.1,order=0.8,profile=0.1 -popular 0`; the server takes
+`-scenario admin`, and either name. The admin scenarios run the `events` phase only (no
+broadcast, storm or slow users): their number is `ramp.bytes_per_connection`.
+
 `?rows=` sets the rows of a `mem` page (20 by default, 500 at most), each an
 instance, so a page's cost is about its row count; `?topic=` the topic a feed
 page subscribes to.

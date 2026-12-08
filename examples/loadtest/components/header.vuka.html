@@ -1,0 +1,37 @@
+<script lang="go">
+package components
+
+import (
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
+)
+
+// Header is the top bar: the signed-in user's name and avatar initials, a
+// menu that opens.
+type Header struct {
+	ui.Live
+	U    int
+	Role string
+	open bool
+}
+
+func (h *Header) Toggle() { h.open = !h.open }
+
+func (h *Header) me() admin.Person { return admin.User(h.U) }
+</script>
+<header class="topbar">
+	<a class="brand" href="/orders">Acme Admin</a>
+	<div class="me" data-open={open}>
+		<button type="button" class="avatar" onClick={Toggle}>{me().Initials}</button>
+		<span class="who">{me().Name}</span>
+		<span class="role">{Role}</span>
+		<span class="unread">{me().Unread} unread</span>
+		if open {
+			<ul class="menu">
+				<li>{me().Email}</li>
+				<li><a href="/profile">Profile</a></li>
+				<li>Sign out</li>
+			</ul>
+		}
+	</div>
+</header>

@@ -1,0 +1,34 @@
+<script lang="go">
+package pages
+
+import (
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/components"
+)
+
+// Profile is the form page of the admin scenario: the signed-in user's own
+// settings, in the same layout.
+type Profile struct {
+	ui.Live
+	U    int
+	Role string
+	n    int
+}
+
+func (p *Profile) Title() string { return "Profile" }
+
+// Bump is the event the load client sends.
+func (p *Profile) Bump() { p.n = p.n + 1 }
+</script>
+<div class="app">
+	<components.Header u={U} role={Role}/>
+	<components.Sidebar role={Role} active="Profile"/>
+	<main>
+		<div class="toolbar">
+			<h1>Profile</h1>
+			<button id="bump" type="button" onClick={Bump}>Refresh</button>
+			<span class="n">{n}</span>
+		</div>
+		<components.ProfileForm u={U}/>
+	</main>
+</div>

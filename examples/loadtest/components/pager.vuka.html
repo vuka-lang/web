@@ -1,0 +1,49 @@
+<script lang="go">
+package components
+
+import (
+	"net/url"
+	"strconv"
+
+	"github.com/vuka-lang/ui/v2"
+)
+
+// Pager links to the pages around the one shown, keeping the sort and search.
+type Pager struct {
+	ui.Live
+	Page  int
+	Pages int
+	Sort  string
+	Q     string
+	jump  bool
+}
+
+func (p *Pager) Jump() { p.jump = !p.jump }
+
+func (p *Pager) href(n int) string {
+	v := url.Values{"page": {strconv.Itoa(n)}, "sort": {p.Sort}, "q": {p.Q}}
+	return "/orders?" + v.Encode()
+}
+
+func (p *Pager) window() []int {
+	var out []int
+	for n := max(1, p.Page-3); n <= min(p.Pages, p.Page+3); n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
+func current(n, page int) string {
+	if n == page {
+		return "page current"
+	}
+	return "page"
+}
+</script>
+<nav class="pager" data-jump={jump}>
+	<span class="count">Page {Page} of {Pages}</span>
+	for _, n := range window() {
+		<a key={n} class={current(n, Page)} href={href(n)}>{n}</a>
+	}
+	<button type="button" onClick={Jump}>Go to…</button>
+</nav>

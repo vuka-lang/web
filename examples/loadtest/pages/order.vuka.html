@@ -1,0 +1,36 @@
+<script lang="go">
+package pages
+
+import (
+	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/components"
+)
+
+// Order is a detail page of the admin scenario: one record, its fields and its
+// history, in the same layout. ?id= is the record.
+type Order struct {
+	ui.Live
+	U    int
+	Role string
+	ID   int
+	n    int
+}
+
+func (p *Order) Title() string { return "Order" }
+
+// Bump is the event the load client sends.
+func (p *Order) Bump() { p.n = p.n + 1 }
+</script>
+<div class="app">
+	<components.Header u={U} role={Role}/>
+	<components.Sidebar role={Role} active="Orders"/>
+	<main>
+		<div class="toolbar">
+			<a href="/orders">Orders</a>
+			<button id="bump" type="button" onClick={Bump}>Refresh</button>
+			<span class="n">{n}</span>
+		</div>
+		<components.Summary id={ID}/>
+		<components.Activity id={ID}/>
+	</main>
+</div>
