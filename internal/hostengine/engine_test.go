@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -655,4 +656,54 @@ func TestEngineOneInfoPerGroup(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A page put to sleep (HibernateAfter) costs the host nothing: it is not asked
+// to mount the component again when the page wakes, the event after the sleep
+// is answered as one before it, and the host is told the instance is gone when
+// the page ends asleep.
+func TestEngineHibernation(t *testing.T) {
+	h := newTestHost(t)
+	base, _, _ := startEngine(t, h, Config{Manifest: manifestFile(t), HibernateAfter: 30 * time.Millisecond}, nil)
+	_, page := get(t, base+"/")
+	tok := tokenRe.FindStringSubmatch(page)[1]
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/_vuka/live?t="+tok, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {base}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	send(t, ws, map[string]any{"type": "join", "ref": 1, "v": 2})
+	if m := must(t, ws); m.Type != live.Render || m.V != 2 {
+		t.Fatalf("v2 join: %+v", m)
+	}
+	for i := 1; i <= 3; i++ {
+		time.Sleep(150 * time.Millisecond) // asleep, whatever its hibernation's pace
+		send(t, ws, map[string]any{"type": "event", "ref": 1 + i, "target": "c1:Inc", "event": "click"})
+		m := must(t, ws)
+		if m.Error != "" || len(m.Trees) != 1 || m.Trees[0].Full || !strings.Contains(js(m), fmt.Sprintf(`"%d"`, i)) {
+			t.Fatalf("event %d after a sleep: %s", i, js(m))
+		}
+	}
+	if n := len(h.CallsOf("mount")); n != 1 {
+		t.Fatalf("the host was asked to mount %d times: waking mounted again", n)
+	}
+	if n := len(h.CallsOf("event")); n != 3 {
+		t.Fatalf("%d events reached the host, want 3", n)
+	}
+	session := h.CallsOf("mount")[0].Session
+	time.Sleep(150 * time.Millisecond)
+	if n := len(h.CallsOf("unmount")); n != 0 {
+		t.Fatalf("%d unmounts while the page sleeps", n)
+	}
+	ws.Close(websocket.StatusNormalClosure, "")
+	waitFor(t, "the unmount of a page that ended asleep", func() bool {
+		for _, um := range h.CallsOf("unmount") {
+			if um.Session == session {
+				return true
+			}
+		}
+		return false
+	})
 }
