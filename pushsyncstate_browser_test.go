@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vuka-lang/ui/v2"
 	"github.com/vuka-lang/ui/v2/uigen"
@@ -52,6 +53,21 @@ func (l *statesLog) wrap(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// waitFor waits until n pushes were logged: a click's request reaches the
+// server after the page's text may already be what it waits for.
+func (l *statesLog) waitFor(t *testing.T, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		l.mu.Lock()
+		got := len(l.sent)
+		l.mu.Unlock()
+		if got >= n {
+			return
+		}
+	}
+	t.Fatalf("fewer than %d pushes arrived", n)
 }
 
 func (l *statesLog) take() []string {
@@ -111,6 +127,7 @@ func TestBrowserSyncedStates(t *testing.T) {
 		p.Wait(`document.querySelector("#q").value === ""`)
 		p.Click("#find")
 		p.WaitText("#out", "found:")
+		log.waitFor(t, 2)
 		if got := log.take(); len(got) != 2 || got[1] != "" {
 			t.Fatalf("after adopting the server write the push carried %q", got)
 		}
