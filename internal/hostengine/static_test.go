@@ -52,9 +52,7 @@ func TestNonLivePageIsADocument(t *testing.T) {
 			t.Fatalf("a document carries no %s:\n%s", no, page)
 		}
 	}
-	if got := methodsOf(h); got != "mount,unmount" {
-		t.Fatalf("calls %s", got)
-	}
+	waitFor(t, "the mount and the unmount of the document", func() bool { return methodsOf(h) == "mount,unmount" })
 	if _, live := get(t, base+"/live"); !strings.Contains(live, "data-vk-token") {
 		t.Fatalf("a live page still joins:\n%s", live)
 	}
