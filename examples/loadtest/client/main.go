@@ -67,7 +67,7 @@ func main() {
 	var o options
 	flag.StringVar(&o.url, "url", "http://127.0.0.1:18090", "the app; with -ports, the first of its addresses")
 	flag.IntVar(&o.ports, "ports", 1, "the app's consecutive ports from -url's, users dialling them in turn: the ephemeral ports of one address are about 16,000")
-	flag.StringVar(&o.scenario, "scenario", "pg", "pg (the Postgres dashboard), mem (/counter and /feed, no database) mem-shared (mem, the feed pages showing one shared fragment), admin (an admin app's pages, no database), admin-popular or admin-unique (admin with the list pages on the default view, or the pages spread over detail records)")
+	flag.StringVar(&o.scenario, "scenario", "pg", "pg (the Postgres dashboard), mem (/counter and /feed, no database), mem-shared (mem, the feed pages showing one shared fragment), admin (an admin app's pages, no database), admin-popular or admin-unique (admin with the list pages on the default view, or the pages spread over detail records)")
 	flag.IntVar(&o.sockets, "sockets", 1000, "users, one socket each")
 	flag.IntVar(&o.owners, "owners", 1000, "pg: the owners they view, in turn")
 	flag.IntVar(&o.rate, "rate", 200, "users joining per second")

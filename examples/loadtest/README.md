@@ -85,6 +85,16 @@ A run is, in order:
 
 `-phases` picks among `events,broadcast,storm`. The `pg` scenario runs `events`.
 
+## Pages asleep
+
+`SERVER_ARGS="-hibernate 5s"` starts the server with `web.LiveHibernateAfter(5s)`:
+the pages that have sent and received nothing for 5 seconds are put to sleep, and
+the interactive users' events (one per `EVERY`) wake and put them to sleep again.
+`/debug/metrics` then says how many are asleep (`live_sleeping`), the bytes their
+sessions hold (`live_sleep_bytes`), and what hibernation has done since the start
+(`live_slept`, `live_woke`, `live_refused` for pages that couldn't be written down,
+`live_wake_fails`). The ramp's slope is then what a page costs asleep.
+
 ## Slow users
 
 `-slow` (0.02 by default in `mem`) is the fraction of users that don't keep up.
