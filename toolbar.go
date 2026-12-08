@@ -993,3 +993,9 @@ func (s *tbSink) navigated(m *tbEntry, uri string, patch bool, h http.Header) {
 // program that embeds the engine, and of the engine. Turn it off again with
 // the test.
 func ToolbarInTests(on bool) { toolbarInTests = on }
+
+// ToolbarLogs wraps next so what it handles is also a row of the Logs panel
+// of the request (or live message) whose context the record carries: for a
+// logger that is not slog's default, such as a framework's own. A context no
+// development toolbar watches is only passed on.
+func ToolbarLogs(next slog.Handler) slog.Handler { return &tbLogHandler{next: next} }
