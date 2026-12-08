@@ -233,3 +233,25 @@ func TestHibernateAfterIsOffByDefault(t *testing.T) {
 		t.Fatal("a page slept without LiveHibernateAfter")
 	}
 }
+
+// A page that sleeps past LiveIdleTimeout ends as a page awake does: its socket
+// closes with the idle code and it holds nothing.
+func TestSleepingPageEndsOnIdleTimeout(t *testing.T) {
+	before := live.TreeStoreStats()
+	app, srv := sleepServer(t, LiveIdleTimeout(400*time.Millisecond))
+	c := joinNative(t, srv, "/two")
+	waitSleeping(t, app, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if got := websocket.CloseStatus(err); got != closeIdle {
+		t.Fatalf("closed with %d (%v), want %d", got, err, closeIdle)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for app.LiveSleeping() != 0 || app.LiveSleepBytes() != 0 || live.TreeStoreStats().Refs > before.Refs {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d pages asleep, %d bytes, table %+v, before %+v", app.LiveSleeping(), app.LiveSleepBytes(), live.TreeStoreStats(), before)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
