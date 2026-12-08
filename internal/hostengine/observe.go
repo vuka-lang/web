@@ -601,6 +601,9 @@ func (e *engine) hostCaller() hostproto.Caller {
 		// its deadline's error (calltimeout.go)
 		c = timedCaller{c, e.callT, e.wd, hostproto.CarriesValues(e.base)}
 	}
+	if e.cfg.Dev {
+		c = spanCaller{c} // the toolbar's Timeline: a span for every call (spans.go)
+	}
 	return c
 }
 

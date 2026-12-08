@@ -987,3 +987,9 @@ func (s *tbSink) navigated(m *tbEntry, uri string, patch bool, h http.Header) {
 	s.origin.Now = p.ID
 	s.origin.mu.Unlock()
 }
+
+// ToolbarInTests turns the toolbar on for the apps this test binary builds,
+// which a test binary has none of unless a test asks: for the tests of a
+// program that embeds the engine, and of the engine. Turn it off again with
+// the test.
+func ToolbarInTests(on bool) { toolbarInTests = on }
