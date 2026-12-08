@@ -499,6 +499,10 @@ func Serve(b host.HostBridge) Handler {
 			if r, ok, err := serveChoices(ctx, b, params); ok { // forms.go
 				return r, err
 			}
+		case "clean":
+			if r, ok, err := serveClean(ctx, b, params); ok { // forms.go
+				return r, err
+			}
 		case "call":
 			if r, ok, err := serveCall(ctx, b, params); ok { // call.go
 				return r, err
