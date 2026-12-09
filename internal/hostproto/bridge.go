@@ -118,6 +118,11 @@ type Caps struct {
 	// (vuka-lang/ui, live/host/signalsync.go). Without, the host sees
 	// none of them and its results' writes are dropped.
 	Signals bool
+	// Shared ("shared"): the manifest may declare shared components
+	// (host.Component.Shared), whose one instance gets its info calls from
+	// a broadcast to the component: the host's publish may name one
+	// ("shared") instead of a topic.
+	Shared bool
 	// Raw ("raw"): the host answers request_raw, the manifest's raw
 	// prefixes, and reads their bodies with read_body (stream.go).
 	Raw bool
@@ -145,6 +150,7 @@ const (
 	CapIdentity    = "identity"
 	CapCache       = "cache"
 	CapSignals     = "signals"
+	CapShared      = "shared"
 )
 
 // ParseCaps is the caps a list names; names it doesn't know are left out
@@ -199,6 +205,8 @@ func ParseCaps(names []string) Caps {
 			c.Cache = true
 		case CapSignals:
 			c.Signals = true
+		case CapShared:
+			c.Shared = true
 		case CapForms:
 			c.Forms = true
 		case CapCan:
@@ -285,6 +293,9 @@ func (c Caps) List() []string {
 	}
 	if c.Signals {
 		out = append(out, CapSignals)
+	}
+	if c.Shared {
+		out = append(out, CapShared)
 	}
 	if c.Forms {
 		out = append(out, CapForms)

@@ -140,7 +140,10 @@ type readyResult struct {
 // publish's params.
 type publishParams struct {
 	Topic *string `json:"topic"`
-	Data  any     `json:"data"`
+	// Shared names a shared component of the manifest to deliver Data to,
+	// in place of a topic (host.Component.Shared).
+	Shared *string `json:"shared"`
+	Data   any     `json:"data"`
 }
 
 type readyCall struct {
@@ -668,6 +671,18 @@ func (e *engine) handle(ctx context.Context, method string, params json.RawMessa
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
+		if p.Shared != nil {
+			if p.Topic != nil {
+				return nil, &host.Error{Code: "bad_params", Message: "publish: a topic or a shared component, not both"}
+			}
+			if !e.sharedComponent(*p.Shared) {
+				return nil, &host.Error{Code: "unknown_component", Message: "publish: " + *p.Shared + " is no shared component of the manifest"}
+			}
+			if err := app.BroadcastSharedKey(ctx, host.SharedPrefix+*p.Shared, p.Data); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
 		if p.Topic == nil {
 			return nil, &host.Error{Code: "bad_params", Message: "publish: no topic"}
 		}
@@ -841,6 +856,9 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	if len(m.Raw) > 0 && (!caps.Raw || !caps.Stream) { // raw.go
 		return nil, nil, fmt.Errorf("the manifest declares raw prefixes (%s…), and the host didn't declare the %q and %q caps: a host answering request_raw, reading bodies with read_body, lists both in ready's caps", m.Raw[0].Prefix, hostproto.CapRaw, hostproto.CapStream)
 	}
+	if c, ok := sharedComponent(m); ok && !caps.Shared {
+		return nil, nil, fmt.Errorf("the manifest's component %s is shared, and the host didn't declare the %q cap: a host taking one instance's info calls from broadcasts to the component lists it in ready's caps", c, hostproto.CapShared)
+	}
 	if f, ok := uploadField(m); ok && !caps.Uploads {
 		return nil, nil, fmt.Errorf("the manifest's %s is an upload field, and the host didn't declare the %q cap: a host reading its files with read_upload lists it in ready's caps", f, hostproto.CapUploads)
 	}
@@ -950,6 +968,9 @@ func (e *engine) build(ctx context.Context, file, fromReady json.RawMessage, cap
 	if err != nil {
 		e.rep.close()
 		return nil, nil, err
+	}
+	for key, mk := range ha.SharedMakers() {
+		app.RegisterShared(key, mk)
 	}
 	gates = ha
 	e.uploads.Store(ha.Uploads())
@@ -1267,4 +1288,24 @@ func (l logged) Info(ctx context.Context, req host.InfoRequest) (host.StateResul
 func (l logged) Update(ctx context.Context, req host.UpdateRequest) (host.StateResult, error) {
 	r, err := update(ctx, l.HostBridge, req)
 	return r, l.note("update", req.Component, err)
+}
+
+// sharedComponent is the first shared component of the manifest.
+func sharedComponent(m *host.Manifest) (string, bool) {
+	for _, c := range m.Components {
+		if c != nil && c.Shared {
+			return c.Name, true
+		}
+	}
+	return "", false
+}
+
+// sharedComponent reports whether the app's manifest has a shared component
+// of that name.
+func (e *engine) sharedComponent(name string) bool {
+	m := e.manifest.Load()
+	if m == nil {
+		return false
+	}
+	return slices.ContainsFunc(m.Components, func(c *host.Component) bool { return c != nil && c.Shared && c.Name == name })
 }

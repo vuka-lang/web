@@ -80,7 +80,7 @@ type App struct {
 	relay       Relay
 	hub         *hub
 	shared      *live.SharedSet                // the shared components (ui.SharedLive) of the app
-	sharedRuns  sync.Map                       // reflect.Type → *sharedRun
+	sharedRuns  sync.Map                       // shared key → *sharedRun
 	adoptWindow time.Duration                  // LiveAdopt: 0 or less mounts fresh on every join
 	liveIDs     []func(context.Context) string // LiveIdentity
 	parked      parkStore[*parkedPage]         // live sessions between a render and its join

@@ -176,7 +176,7 @@ func TestSharedVersionMismatchAndMissingStaticsGetASnapshot(t *testing.T) {
 	if len(cs) != 2 {
 		t.Fatalf("conns: %d", len(cs))
 	}
-	r := app.sharedRunOf(reflectTypeOf[*priceBoard]())
+	r := app.sharedRunOf(ui.SharedName(reflectTypeOf[*priceBoard]()))
 	// a browser that missed a frame: its version is behind
 	cs[0].smu.Lock()
 	cs[0].sh[r].ver = 0
