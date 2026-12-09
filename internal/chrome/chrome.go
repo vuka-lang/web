@@ -27,6 +27,11 @@ import (
 // Timeout bounds every call and wait.
 var Timeout = 10 * time.Second
 
+// StartTimeout bounds Chrome's start, until it has written its DevTools
+// port: a first start on a busy machine (a CI runner running every
+// package's tests at once) takes longer than a call does.
+var StartTimeout = 60 * time.Second
+
 // Find returns a Chrome or Chromium binary: $VUKA_CHROME, then the usual
 // install locations and PATH names; "" when there is none.
 func Find() string {
@@ -62,6 +67,32 @@ type Browser struct {
 	pending map[int]chan message
 	front   *Page // the tab in front
 	done    bool  // closing: no more failures reported
+
+	exited  chan struct{} // closed when Chrome's process has ended
+	exitErr error         // how it ended
+	stderr  tailBuffer    // the end of what it wrote to stderr
+}
+
+// tailBuffer keeps the last 4KB written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if n := len(t.buf) - 4096; n > 0 {
+		t.buf = t.buf[n:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.buf))
 }
 
 type message struct {
@@ -94,12 +125,15 @@ func Launch(t testing.TB) *Browser {
 		args = append(args, "--no-sandbox")
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	b := &Browser{t: t, cmd: exec.Command(bin, args...), dir: dir, ctx: ctx, stop: stop, pending: map[int]chan message{}}
+	b := &Browser{t: t, cmd: exec.Command(bin, args...), dir: dir, ctx: ctx, stop: stop, pending: map[int]chan message{}, exited: make(chan struct{})}
+	b.cmd.Stderr = &b.stderr
 	if err := b.cmd.Start(); err != nil {
-		t.Fatal(err)
+		os.RemoveAll(dir)
+		testenv.Needs(t, "starting Chrome (%s): %v", bin, err)
 	}
+	go func() { b.exitErr = b.cmd.Wait(); close(b.exited) }()
 	t.Cleanup(b.close)
-	addr, err := devtools(dir)
+	addr, err := b.devtools()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,23 +147,41 @@ func Launch(t testing.TB) *Browser {
 	return b
 }
 
-// devtools waits for Chrome to write its DevTools port and path.
-func devtools(dir string) (string, error) {
-	for end := time.Now().Add(Timeout); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		f, err := os.Open(filepath.Join(dir, "DevToolsActivePort"))
-		if err != nil {
-			continue
+// devtools waits for Chrome to write its DevTools port and path, up to
+// StartTimeout; a Chrome that ends first fails at once, with what it said.
+func (b *Browser) devtools() (string, error) {
+	end := time.Now().Add(StartTimeout)
+	for {
+		if addr := devtoolsAddr(b.dir); addr != "" {
+			return addr, nil
 		}
-		var lines []string
-		for sc := bufio.NewScanner(f); sc.Scan(); {
-			lines = append(lines, strings.TrimSpace(sc.Text()))
+		select {
+		case <-b.exited:
+			return "", fmt.Errorf("chrome ended before it wrote its DevTools port (%v): %s", b.exitErr, b.stderr.String())
+		case <-time.After(50 * time.Millisecond):
 		}
-		f.Close()
-		if len(lines) >= 2 && lines[1] != "" {
-			return "ws://127.0.0.1:" + lines[0] + lines[1], nil
+		if time.Now().After(end) {
+			return "", fmt.Errorf("chrome: no DevTools port after %v (%s): %s", StartTimeout, b.cmd.Path, b.stderr.String())
 		}
 	}
-	return "", errors.New("chrome: no DevTools port")
+}
+
+// devtoolsAddr is the DevTools address Chrome wrote into dir, "" before it
+// has.
+func devtoolsAddr(dir string) string {
+	f, err := os.Open(filepath.Join(dir, "DevToolsActivePort"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var lines []string
+	for sc := bufio.NewScanner(f); sc.Scan(); {
+		lines = append(lines, strings.TrimSpace(sc.Text()))
+	}
+	if len(lines) >= 2 && lines[1] != "" {
+		return "ws://127.0.0.1:" + lines[0] + lines[1]
+	}
+	return ""
 }
 
 func (b *Browser) read() {
@@ -224,13 +276,11 @@ func (b *Browser) close() {
 		b.ws.CloseNow()
 	}
 	b.stop()
-	done := make(chan struct{})
-	go func() { b.cmd.Wait(); close(done) }()
 	select {
-	case <-done:
+	case <-b.exited:
 	case <-time.After(3 * time.Second):
 		b.cmd.Process.Kill()
-		<-done
+		<-b.exited
 	}
 	os.RemoveAll(b.dir)
 }
