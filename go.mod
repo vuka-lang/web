@@ -8,7 +8,7 @@ require (
 	github.com/glebarez/go-sqlite v1.21.2
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/vuka-lang/ui/v2 v2.28.5-0.20261208124508-8462c5030ef9
+	github.com/vuka-lang/ui/v2 v2.28.5-0.20261209014614-0c1989a48bf3
 	github.com/vuka-lang/vuka/v2 v2.28.4
 	golang.org/x/crypto v0.58.0
 	golang.org/x/text v0.43.0

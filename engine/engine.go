@@ -246,6 +246,13 @@ func (e *Engine) Publish(ctx context.Context, topic string, data any) error {
 	return e.Call(ctx, "publish", map[string]any{"topic": topic, "data": data}, nil)
 }
 
+// BroadcastShared delivers data to the shared component of the manifest
+// that name names: its one instance's info call, then one render and one
+// frame for every page showing it (host.Component.Shared).
+func (e *Engine) BroadcastShared(ctx context.Context, component string, data any) error {
+	return e.Call(ctx, "publish", map[string]any{"shared": component, "data": data}, nil)
+}
+
 // ReadUpload reads a window of an upload field's file, by the ref an
 // event's upload entry carries.
 func (e *Engine) ReadUpload(ctx context.Context, req host.ReadUploadRequest) (host.ReadUploadResult, error) {

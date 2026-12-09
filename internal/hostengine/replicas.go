@@ -292,14 +292,14 @@ func (r *replicas) local(topic string, msg any) {
 // Publish is web.Relay's: the app's pages get msg at once, the other
 // engines through the backend. A presence diff isn't relayed as it is:
 // the topic's members are (stateTopic). The engine's own topics (a
-// session's uploads) stay on it.
+// session's uploads) stay on it, but a shared component's broadcast goes.
 func (r *replicas) Publish(_ context.Context, topic string, msg any) error {
 	r.local(topic, msg)
 	if of, ok := strings.CutPrefix(topic, host.PresenceTopic("")); ok {
 		r.changed(of)
 		return nil
 	}
-	if strings.HasPrefix(topic, "\x00") {
+	if strings.HasPrefix(topic, "\x00") && !strings.HasPrefix(topic, host.SharedTopic("")) {
 		return nil
 	}
 	data, err := json.Marshal(msg)

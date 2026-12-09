@@ -24,7 +24,7 @@ func (a *App) sharedCtx(string) context.Context {
 // BroadcastShared delivers msg to the shared component typ, as ui.Broadcast
 // asks of the app serving its context.
 func (a *App) BroadcastShared(ctx context.Context, typ reflect.Type, msg any) error {
-	return a.Broadcast(ctx, sharedTopicPrefix+ui.SharedName(typ), msg)
+	return a.BroadcastSharedKey(ctx, ui.SharedName(typ), msg)
 }
 
 // sharedRun is a shared component's side of the transport: the broadcasts
@@ -32,7 +32,7 @@ func (a *App) BroadcastShared(ctx context.Context, typ reflect.Type, msg any) er
 // diff and one encoding for each), and the connections it fans the frame to.
 type sharedRun struct {
 	app *App
-	typ reflect.Type
+	key string
 
 	mu    sync.Mutex
 	inbox []live.Delivery
@@ -41,22 +41,31 @@ type sharedRun struct {
 	subs map[*conn]struct{} // guarded by the fragment's lock (live.Shared.Do, Publish)
 }
 
-func (a *App) sharedRunOf(typ reflect.Type) *sharedRun {
-	if r, ok := a.sharedRuns.Load(typ); ok {
+func (a *App) sharedRunOf(key string) *sharedRun {
+	if r, ok := a.sharedRuns.Load(key); ok {
 		return r.(*sharedRun)
 	}
-	r, _ := a.sharedRuns.LoadOrStore(typ, &sharedRun{app: a, typ: typ, subs: map[*conn]struct{}{}})
+	r, _ := a.sharedRuns.LoadOrStore(key, &sharedRun{app: a, key: key, subs: map[*conn]struct{}{}})
 	return r.(*sharedRun)
+}
+
+// RegisterShared tells the app how to build the instance of the shared
+// component key names (ui.SharedKey), for a broadcast that comes before any
+// page shows it: what a component of a host needs, since it has no Go type.
+func (a *App) RegisterShared(key string, make func() ui.Stateful) { a.shared.Register(key, make) }
+
+// BroadcastSharedKey delivers msg to the shared component key names.
+func (a *App) BroadcastSharedKey(ctx context.Context, key string, msg any) error {
+	return a.Broadcast(ctx, sharedTopicPrefix+key, msg)
 }
 
 // onShared is the hub's delivery of a broadcast to the shared component name.
 func (a *App) onShared(name string, msg any) {
-	typ, ok := ui.SharedByName(name)
-	if !ok {
+	if !a.shared.Knows(name) {
 		slog.Warn("web: a broadcast to a shared component this process doesn't know: call ui.RegisterShared(&T{}) from an init so a replica mounts it before a page shows it", "component", name)
 		return
 	}
-	a.sharedRunOf(typ).post(msg)
+	a.sharedRunOf(name).post(msg)
 }
 
 func (r *sharedRun) post(msg any) {
@@ -91,12 +100,12 @@ func (r *sharedRun) publish(batch []live.Delivery) {
 		return
 	}
 	defer release()
-	sh, err := r.app.shared.ForType(r.typ)
+	sh, err := r.app.shared.ForKey(r.key)
 	if err == nil {
 		err = sh.Publish(batch, r.fan)
 	}
 	if err != nil {
-		slog.Error("web: a broadcast to a shared component failed", "component", ui.SharedName(r.typ), "err", err)
+		slog.Error("web: a broadcast to a shared component failed", "component", r.key, "err", err)
 	}
 }
 
@@ -117,7 +126,7 @@ type sharedSt struct {
 // Attach registers the connection for sh's frames and returns its snapshot,
 // for the message that carries the page's reference to it (live.SharedLinks).
 func (c *conn) Attach(sh *live.Shared) []live.TreeUpdate {
-	r := c.app.sharedRunOf(sh.Type())
+	r := c.app.sharedRunOf(sh.Key())
 	var trees []live.TreeUpdate
 	sh.Do(func(snapshot func() *live.SharedSnapshot) {
 		snap := snapshot()
@@ -137,7 +146,7 @@ func (c *conn) Attach(sh *live.Shared) []live.TreeUpdate {
 
 // Detach stops sh's frames to the connection.
 func (c *conn) Detach(sh *live.Shared) {
-	r := c.app.sharedRunOf(sh.Type())
+	r := c.app.sharedRunOf(sh.Key())
 	sh.Do(func(func() *live.SharedSnapshot) {
 		delete(r.subs, c)
 		c.smu.Lock()
@@ -155,7 +164,7 @@ func (c *conn) dropShared() {
 	}
 	c.smu.Unlock()
 	for _, r := range runs {
-		if sh, err := c.app.shared.ForType(r.typ); err == nil {
+		if sh, err := c.app.shared.ForKey(r.key); err == nil {
 			c.Detach(sh)
 		}
 	}
@@ -204,7 +213,7 @@ func (c *conn) activateShared() {
 	}
 	c.smu.Unlock()
 	for _, r := range late {
-		sh, err := c.app.shared.ForType(r.typ)
+		sh, err := c.app.shared.ForKey(r.key)
 		if err != nil {
 			continue
 		}
