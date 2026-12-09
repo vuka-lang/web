@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,37 @@ func TestReplicasSharedBroadcast(t *testing.T) {
 		if n := len(h.CallsOf("info")); n != 1 {
 			t.Fatalf("%s's host got %d info calls", name, n)
 		}
+	}
+}
+
+// Stopping the engine unmounts the shared instance in the host, so stop
+// doesn't wait out its deadline for it.
+func TestEngineSharedStopUnmounts(t *testing.T) {
+	h := newTestHostOf(t, sharedBehaviors())
+	base, pc, done, _ := startEngineReady(t, h, Config{}, map[string]any{"manifest": json.RawMessage(sharedManifest), "caps": []string{"shared"}})
+	ws, _ := joinTrees(t, base, "/")
+	go recv(ws, 15*time.Second) // a browser answers the close handshake at once
+	h.Reset()
+	start := time.Now()
+	if err := pc.Call(context.Background(), "stop", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the engine didn't exit")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("stop took %s", d)
+	}
+	var comps []string
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && len(comps) < 2; time.Sleep(20 * time.Millisecond) {
+		comps = comps[:0]
+		for _, c := range h.CallsOf("unmount") {
+			comps = append(comps, c.Component)
+		}
+	}
+	if len(comps) != 2 || !slices.Contains(comps, "Ticker") {
+		t.Fatalf("unmounts: %v, want the page's and the shared instance's; calls %+v", comps, h.Calls())
 	}
 }

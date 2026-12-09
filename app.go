@@ -693,6 +693,7 @@ func (a *App) Stop(ctx context.Context) error {
 	a.hub.closeAll()
 	a.parked.closeAll()
 	a.partsPark.closeAll()
+	a.shared.Close()
 	a.devSock.close()
 	return a.c.stop(ctx)
 }
