@@ -182,5 +182,8 @@ func (t *tracker) Context(ctx context.Context, req host.ContextRequest) (host.Co
 
 func (l logged) Context(ctx context.Context, req host.ContextRequest) (host.ContextResult, error) {
 	r, err := contextCall(ctx, l.HostBridge, req)
-	return r, l.note("context "+req.Name+" of", req.URL, err)
+	if err != nil {
+		err = l.note("context "+req.Name+" of", req.URL, err)
+	}
+	return r, err
 }

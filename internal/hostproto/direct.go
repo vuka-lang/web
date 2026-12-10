@@ -8,7 +8,8 @@ import (
 )
 
 // Direct is a Caller over a host in the same process: the lifecycle calls
-// — mount, event, info, update, unmount — are the bridge's Go methods,
+// — mount, event, info, update, unmount — and context are the bridge's Go
+// methods,
 // with no frames and no serialization, and every other method takes
 // Serve's path without the frames (the params marshalled once, as a
 // framed call would send them), so a Direct host answers exactly what a
@@ -53,6 +54,19 @@ func (d direct) Call(ctx context.Context, method string, params, result any) err
 		ub, up := d.b.(host.UpdateBridge)
 		if ok && up {
 			return d.state(result)(ub.Update(ctx, req))
+		}
+	case "context":
+		req, ok := params.(host.ContextRequest)
+		cb, cok := d.b.(host.ContextBridge)
+		if ok && cok {
+			res, err := cb.Context(ctx, req)
+			if err != nil {
+				return err
+			}
+			if p, ok := result.(*host.ContextResult); ok && p != nil {
+				*p = res // ContextVar.Value makes its members canonical, as a frame's decode does
+			}
+			return nil
 		}
 	case "unmount":
 		if req, ok := params.(host.UnmountRequest); ok {

@@ -130,7 +130,10 @@ func (t timedCaller) Call(ctx context.Context, method string, params, result any
 			}
 		}()
 	}
-	cctx, note := hostproto.AdoptConnNote(ctx, cctx)
+	var note *hostproto.ConnNote
+	if !t.values { // an in-process host has no connection to note
+		cctx, note = hostproto.AdoptConnNote(ctx, cctx)
+	}
 	err := t.Caller.Call(cctx, method, params, result)
 	if err == nil || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return err // the host's answer, or the connection's own failure
@@ -141,7 +144,10 @@ func (t timedCaller) Call(ctx context.Context, method string, params, result any
 		ended = true
 	default:
 	}
-	c := note.Conn()
+	var c *hostproto.Conn
+	if note != nil {
+		c = note.Conn()
+	}
 	if c != nil && (!ended || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
 		// a deadline passed — the call timeout's, or the caller's own (a
 		// job's): ask the connection's process whether it still answers
