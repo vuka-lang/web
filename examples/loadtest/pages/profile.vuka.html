@@ -2,7 +2,10 @@
 package pages
 
 import (
+	"context"
+
 	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
 	"github.com/vuka-lang/web/v2/examples/loadtest/components"
 )
 
@@ -13,6 +16,13 @@ type Profile struct {
 	U    int
 	Role string
 	n    int
+	store *admin.Store
+}
+
+@ui.Mount
+func (p *Profile) mount(ctx context.Context, st *admin.Store) error {
+	p.store = st
+	return nil
 }
 
 func (p *Profile) Title() string { return "Profile" }

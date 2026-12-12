@@ -2,7 +2,10 @@
 package pages
 
 import (
+	"context"
+
 	"github.com/vuka-lang/ui/v2"
+	"github.com/vuka-lang/web/v2/examples/loadtest/admin"
 	"github.com/vuka-lang/web/v2/examples/loadtest/components"
 )
 
@@ -14,6 +17,13 @@ type Order struct {
 	Role string
 	ID   int
 	n    int
+	store *admin.Store
+}
+
+@ui.Mount
+func (p *Order) mount(ctx context.Context, st *admin.Store) error {
+	p.store = st
+	return nil
 }
 
 func (p *Order) Title() string { return "Order" }
